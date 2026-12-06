@@ -93,6 +93,27 @@ class DshApi(
     private fun addressOf(sessionId: String) = JSONObject()
         .put("kind", "session").put("sessionId", sessionId)
 
+    /** 历史翻页：session/page，取 (beforeSeq, throughSeq] 之间更早的事件。 */
+    fun historyPage(
+        sessionId: String,
+        throughSeq: Int,
+        beforeSeq: Int,
+        maxMessages: Int = 500,
+    ): Pair<List<ChatEntry>, Boolean> {
+        val value = connection.rpc("session/page", JSONObject().put(
+            "request", JSONObject()
+                .put("address", addressOf(sessionId))
+                .put("throughSeq", throughSeq)
+                .put("beforeSeq", beforeSeq)
+                .put("maxMessages", maxMessages)
+        ))
+        val records = value.optJSONArray("records") ?: org.json.JSONArray()
+        val entries = (0 until records.length()).mapNotNull { i ->
+            records.optJSONObject(i)?.optJSONObject("event")?.let { entryOf(it) }
+        }
+        return entries to (value.optBoolean("hasMore"))
+    }
+
     /**
      * follow 一条会话：先到 snapshot（records 是历史事件），之后实时 item。
      * 返回取消句柄。

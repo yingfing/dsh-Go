@@ -62,6 +62,8 @@ fun ChatScreen(
     val running by vm.running.collectAsState()
     val error by vm.error.collectAsState()
     val approval by vm.pendingApproval.collectAsState()
+    val hasMore by vm.hasMore.collectAsState()
+    val loadingOlder by vm.loadingOlder.collectAsState()
     val listState = rememberLazyListState()
 
     // 新消息到达时滚到底
@@ -127,6 +129,17 @@ fun ChatScreen(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                item(key = "loadOlder") {
+                    if (hasMore) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { vm.loadOlder() },
+                            enabled = !loadingOlder,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (loadingOlder) "加载中…" else "加载更早的消息")
+                        }
+                    }
+                }
                 items(entries, key = { "${it.seq}-${it.timeMs}-${it.type}" }) { e -> EntryCard(e) }
             }
             PromptBar(
@@ -167,7 +180,11 @@ private fun EntryCard(e: ChatEntry) {
                     color = scheme.onSurfaceVariant,
                 )
             }
-            Text(e.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+            if (e.role == "user") {
+                Text(e.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+            } else {
+                MarkdownText(e.text, modifier = Modifier.padding(top = 4.dp))
+            }
         }
     }
     if (alignEnd) Box(Modifier.fillMaxWidth()) {}
@@ -204,6 +221,8 @@ class ChatViewModel(private val sessionId: String) : ViewModel() {
     val running = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
     val pendingApproval = MutableStateFlow<io.github.yingfing.dshgo.data.DshApi.ApprovalRequestUi?>(null)
+    val hasMore = MutableStateFlow(false)
+    val loadingOlder = MutableStateFlow(false)
 
     private var unfollow: (() -> Unit)? = null
     private var promptJob: Job? = null
@@ -271,7 +290,10 @@ class ChatViewModel(private val sessionId: String) : ViewModel() {
     private fun follow(api: io.github.yingfing.dshgo.data.DshApi) {
         unfollow = api.follow(
             sessionId,
-            onReset = { entries.value = emptyList() },
+            onReset = {
+                entries.value = emptyList()
+                hasMore.value = true  // snapshot 只带最近 500 条，顶部可再翻
+            },
             onError = { e -> error.value = "实时流错误：$e" },
             onEntry = { e ->
                 // MutableStateFlow 线程安全，OkHttp 回调线程直接写入
@@ -282,6 +304,28 @@ class ChatViewModel(private val sessionId: String) : ViewModel() {
                 entries.value = cur
             },
         )
+    }
+
+    /** 往回翻更早的历史（session/page）。 */
+    fun loadOlder() {
+        val api = EnginePool.engine.value?.api ?: return
+        val cur = entries.value
+        if (cur.isEmpty() || loadingOlder.value) return
+        val oldest = cur.minOf { it.seq }
+        val newest = cur.maxOf { it.seq }
+        loadingOlder.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val (older, more) = api.historyPage(sessionId, newest, oldest)
+                val known = cur.map { it.seq }.toSet()
+                val merged = (older.filter { it.seq !in known } + cur).sortedBy { it.seq }
+                entries.value = merged
+                hasMore.value = more && older.isNotEmpty()
+            } catch (e: Exception) {
+                error.value = "加载历史失败：${e.message ?: e.javaClass.simpleName}"
+            }
+            loadingOlder.value = false
+        }
     }
 
     fun prompt(text: String) {
