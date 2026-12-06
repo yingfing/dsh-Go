@@ -1,0 +1,93 @@
+package io.github.yingfing.dshgo.data
+
+import net.schmizz.sshj.SSHClient
+import net.schmizz.sshj.connection.channel.direct.Parameters
+import net.schmizz.sshj.userauth.keyprovider.PKCS8KeyFile
+import java.io.Closeable
+import java.net.ServerSocket
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+open class SshException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/**
+ * SSH 链路（对应 Dart 端 SshHostLink 的传输部分，sshj 实现）：
+ *  1. 连接 SSH（密码或私钥认证）
+ *  2. 主机指纹 Trust-on-first-use：首连记录指纹并放行，后续不匹配则拒绝（防中间人）
+ *  3. exec 远程脚本（bootstrap 探测/拉起 dsh web）
+ *  4. 本地端口转发隧道 → 远端 127.0.0.1:<port>
+ */
+class SshTransport(
+    val sshHost: String,
+    val sshPort: Int,
+    val user: String,
+    password: String = "",
+    privateKeyPem: String = "",
+    /** 已固定的主机指纹（SHA256 base64）；为空表示首连，连接后取回。 */
+    private var pinnedFingerprint: String? = null,
+) : Closeable {
+
+    var fingerprint: String = pinnedFingerprint ?: ""
+        private set
+
+    private val client = SSHClient()
+
+    init {
+        // 指纹校验自己做（TOFU），这里放行底层校验
+        client.addHostKeyVerifier(object : net.schmizz.sshj.transport.verification.HostKeyVerifier {
+            override fun verify(hostname: String?, port: Int, key: java.security.PublicKey?): Boolean {
+                val encoded = key?.encoded ?: return false
+                val fp = MessageDigest.getInstance("SHA-256").digest(encoded)
+                    .let { java.util.Base64.getEncoder().withoutPadding().encodeToString(it) }
+                fingerprint = fp
+                return pinnedFingerprint?.let { pinned -> fp == pinned } ?: true
+            }
+            override fun findExistingAlgorithms(hostname: String?, port: Int): List<String> = emptyList()
+        })
+        client.connect(sshHost, sshPort)
+        if (password.isNotBlank()) {
+            client.authPassword(user, password)
+        } else if (privateKeyPem.isNotBlank()) {
+            val kf = PKCS8KeyFile()
+            kf.init(java.io.StringReader(privateKeyPem))
+            client.authPublickey(user, kf)
+        } else {
+            throw SshException("缺少认证方式（密码或私钥）")
+        }
+        if (!client.isAuthenticated) throw SshException("SSH 认证失败")
+        if (pinnedFingerprint != null && fingerprint != pinnedFingerprint) {
+            throw SshException("主机指纹变化（可能是中间人攻击或主机重装），请删除主机后重新添加")
+        }
+    }
+
+    /** 执行远程脚本，返回完整 stdout（exitCode 非法值时抛异常由调用方决定）。 */
+    fun exec(script: String, timeoutSeconds: Int = 100): String {
+        val session = client.startSession()
+        try {
+            val cmd = session.exec(script)
+            val out = cmd.inputStream.readBytes().toString(Charsets.UTF_8)
+            // 读 stderr 以防管道阻塞
+            runCatching { cmd.errorStream.readBytes() }
+            cmd.join(timeoutSeconds.toLong(), TimeUnit.SECONDS)
+            return out
+        } finally {
+            session.close()
+        }
+    }
+
+    /**
+     * 打开本地端口转发隧道到远端 127.0.0.1:[remotePort]。
+     * 返回本地监听端口（baseUrl 用 http://127.0.0.1:<localPort>）。
+     */
+    fun localForward(remotePort: Int): Int {
+        val server = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        client.newLocalPortForwarder(
+            Parameters("127.0.0.1", server.localPort, "127.0.0.1", remotePort), server,
+        ).listen()
+        return server.localPort
+    }
+
+    override fun close() {
+        runCatching { client.disconnect() }
+    }
+}

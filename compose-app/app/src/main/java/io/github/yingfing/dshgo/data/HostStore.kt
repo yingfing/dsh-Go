@@ -13,7 +13,20 @@ data class StoredHost(
     val baseUrl: String,
     val launchToken: String = "",
     val pastedCookie: String = "",
-)
+    /** "direct"（HTTP 直连）或 "ssh"（SSH 隧道 + 自动拉起） */
+    val kind: String = "direct",
+    val sshHost: String = "",
+    val sshPort: Int = 22,
+    val sshUser: String = "",
+    val sshPassword: String = "",
+    val sshPrivateKeyPem: String = "",
+    /** Trust-on-first-use 固定的主机指纹 */
+    val sshFingerprint: String = "",
+    /** 远端拉起命令，默认 `dsh web` */
+    val launchCommand: String = RemoteBootstrap.DEFAULT_LAUNCH_COMMAND,
+) {
+    val isSsh: Boolean get() = kind == "ssh"
+}
 
 class HostStore(context: Context) {
     private val prefs = context.getSharedPreferences("dsh_hosts", Context.MODE_PRIVATE)

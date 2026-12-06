@@ -21,6 +21,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,10 +63,12 @@ object EnginePool {
         val connection: DshConnection,
         val mux: DshMux,
         val api: DshApi,
+        val ssh: io.github.yingfing.dshgo.data.SshTransport? = null,
     ) {
         fun close() {
             mux.close()
             connection.close()
+            ssh?.close()
         }
     }
 }
@@ -107,7 +110,7 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
             if (adding) {
                 AddHostCard(
                     busy = busy,
-                    onSubmit = { name, url, token, cookie -> vm.addAndConnect(name, url, token, cookie) },
+                    onSubmit = { h -> vm.addAndConnect(h) },
                     onCancel = { vm.cancelAdd() },
                 )
             }
@@ -124,7 +127,8 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(h.name, style = MaterialTheme.typography.titleMedium)
-                                Text(h.baseUrl, style = MaterialTheme.typography.bodySmall,
+                                Text(if (h.isSsh) "SSH ${h.sshUser}@${h.sshHost}:${h.sshPort}" else h.baseUrl,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Button(onClick = { vm.connect(h) }, enabled = !busy) { Text("连接") }
@@ -136,37 +140,86 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddHostCard(
     busy: Boolean,
-    onSubmit: (String, String, String, String) -> Unit,
+    onSubmit: (io.github.yingfing.dshgo.data.StoredHost) -> Unit,
     onCancel: () -> Unit,
 ) {
+    var sshMode by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
     var cookie by remember { mutableStateOf("") }
+    var sshHost by remember { mutableStateOf("") }
+    var sshPort by remember { mutableStateOf("22") }
+    var sshUser by remember { mutableStateOf("root") }
+    var sshPassword by remember { mutableStateOf("") }
+    var launchCommand by remember { mutableStateOf(io.github.yingfing.dshgo.data.RemoteBootstrap.DEFAULT_LAUNCH_COMMAND) }
     Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Column(Modifier.padding(16.dp)) {
             Text("添加主机", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                FilterChip(selected = !sshMode, onClick = { sshMode = false }, label = { Text("HTTP 直连") })
+                Spacer(Modifier.width(8.dp))
+                FilterChip(selected = sshMode, onClick = { sshMode = true }, label = { Text("SSH 自动拉起") })
+            }
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(name, { name = it }, label = { Text("名称") },
                 modifier = Modifier.fillMaxWidth(), singleLine = true)
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(url, { url = it }, label = { Text("地址（http://192.168.1.10:3080）") },
-                modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(token, { token = it },
-                label = { Text("launch token（dsh web 打印的 ?token=...）") },
-                modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(cookie, { cookie = it },
-                label = { Text("或直接粘贴浏览器 cookie（可选）") },
-                modifier = Modifier.fillMaxWidth(), singleLine = true)
+            if (sshMode) {
+                OutlinedTextField(sshHost, { sshHost = it }, label = { Text("SSH 地址（192.168.1.10）") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                Row {
+                    OutlinedTextField(sshPort, { sshPort = it }, label = { Text("端口") },
+                        modifier = Modifier.width(100.dp), singleLine = true)
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedTextField(sshUser, { sshUser = it }, label = { Text("用户名") },
+                        modifier = Modifier.weight(1f), singleLine = true)
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(sshPassword, { sshPassword = it }, label = { Text("SSH 密码（或留空用密钥）") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(launchCommand, { launchCommand = it },
+                    label = { Text("远端启动命令（默认 dsh web）") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+            } else {
+                OutlinedTextField(url, { url = it }, label = { Text("地址（http://192.168.1.10:3080）") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(token, { token = it },
+                    label = { Text("launch token（dsh web 打印的 ?token=...）") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(cookie, { cookie = it },
+                    label = { Text("或直接粘贴浏览器 cookie（可选）") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+            }
             Spacer(Modifier.height(12.dp))
             Row {
                 Button(
-                    onClick = { onSubmit(name, url, token, cookie) },
-                    enabled = !busy && name.isNotBlank() && url.isNotBlank(),
+                    onClick = {
+                        val id = java.util.UUID.randomUUID().toString()
+                        onSubmit(
+                            if (sshMode) io.github.yingfing.dshgo.data.StoredHost(
+                                id = id, name = name, baseUrl = "", kind = "ssh",
+                                sshHost = sshHost.trim(), sshPort = sshPort.trim().toIntOrNull() ?: 22,
+                                sshUser = sshUser.trim(), sshPassword = sshPassword,
+                                launchCommand = launchCommand.trim().ifBlank {
+                                    io.github.yingfing.dshgo.data.RemoteBootstrap.DEFAULT_LAUNCH_COMMAND
+                                },
+                            ) else io.github.yingfing.dshgo.data.StoredHost(
+                                id = id, name = name, baseUrl = url.trim(), kind = "direct",
+                                launchToken = token, pastedCookie = cookie,
+                            )
+                        )
+                    },
+                    enabled = !busy && name.isNotBlank() &&
+                        (if (sshMode) sshHost.isNotBlank() else url.isNotBlank()),
                 ) {
                     if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     else Text("连接并保存")
@@ -208,12 +261,11 @@ class HostsViewModel : ViewModel() {
         }
     }
 
-    fun addAndConnect(name: String, url: String, token: String, cookie: String) {
-        val h = StoredHost(id = UUID.randomUUID().toString(), name = name,
-            baseUrl = normalizeBaseUrl(url), launchToken = token, pastedCookie = cookie)
-        hosts.value = hosts.value + h
+    fun addAndConnect(h: io.github.yingfing.dshgo.data.StoredHost) {
+        val stored = if (!h.isSsh) h.copy(baseUrl = normalizeBaseUrl(h.baseUrl)) else h
+        hosts.value = hosts.value + stored
         store.save(hosts.value)
-        connect(h)
+        connect(stored)
     }
 
     /** 局域网友好：`192.168.1.10:3080` 这类裸地址自动补 `http://`。 */
@@ -228,13 +280,42 @@ class HostsViewModel : ViewModel() {
     }
 
     private fun openEngine(h: StoredHost): EnginePool.Engine {
-        val dshHost = DshHost(id = h.id, name = h.name, baseUrl = h.baseUrl,
-            launchToken = h.launchToken, pastedCookie = h.pastedCookie)
-        val conn = DshConnection(dshHost)
-        conn.login()  // 网络 IO，须在 IO 线程
-        val mux = DshMux(conn)
-        val api = DshApi(conn, mux, io.github.yingfing.dshgo.AppGraph.appScope)
-        mux.connect()
-        return EnginePool.Engine(h, conn, mux, api)
+        var ssh: io.github.yingfing.dshgo.data.SshTransport? = null
+        val dshHost: io.github.yingfing.dshgo.data.DshHost = if (h.isSsh) {
+            // SSH 模式：连上 → 探测/拉起 dsh web → 本地转发隧道 → 在隧道上登录
+            ssh = io.github.yingfing.dshgo.data.SshTransport(
+                sshHost = h.sshHost, sshPort = h.sshPort, user = h.sshUser,
+                password = h.sshPassword, privateKeyPem = h.sshPrivateKeyPem,
+                pinnedFingerprint = h.sshFingerprint.ifBlank { null },
+            )
+            // 首连固定指纹
+            if (h.sshFingerprint.isBlank()) {
+                val pinned = h.copy(sshFingerprint = ssh.fingerprint)
+                hosts.value = hosts.value.map { if (it.id == pinned.id) pinned else it }
+                store.save(hosts.value)
+            }
+            val endpoint = io.github.yingfing.dshgo.data.RemoteBootstrap.ensureRunning(ssh, h.launchCommand)
+            val localPort = ssh.localForward(endpoint.port)
+            io.github.yingfing.dshgo.data.DshHost(
+                id = h.id, name = h.name,
+                baseUrl = "http://127.0.0.1:$localPort",
+                launchToken = endpoint.token,
+                hostHeader = "127.0.0.1:${endpoint.port}",
+            )
+        } else {
+            io.github.yingfing.dshgo.data.DshHost(id = h.id, name = h.name, baseUrl = h.baseUrl,
+                launchToken = h.launchToken, pastedCookie = h.pastedCookie)
+        }
+        try {
+            val conn = DshConnection(dshHost)
+            conn.login()  // 网络 IO，须在 IO 线程
+            val mux = DshMux(conn)
+            val api = DshApi(conn, mux, io.github.yingfing.dshgo.AppGraph.appScope)
+            mux.connect()
+            return EnginePool.Engine(h, conn, mux, api, ssh)
+        } catch (e: Exception) {
+            ssh?.close()
+            throw e
+        }
     }
 }

@@ -25,6 +25,8 @@ data class DshHost(
     val launchToken: String = "",
     /** 登录方式二：直接粘贴浏览器里复制的完整 cookie（`dsh-auth-...=v1....`） */
     val pastedCookie: String = "",
+    /** 覆盖 `Host` 头（SSH 隧道场景：`127.0.0.1:<远端端口>`，绕过 Host 围栏）。 */
+    val hostHeader: String = "",
 )
 
 /** 已登录的会话凭据：cookie 绑定 authority（host:port），30 天有效。 */
@@ -58,6 +60,7 @@ class DshConnection(
         private set
 
     private fun authority(): String {
+        if (host.hostHeader.isNotBlank()) return host.hostHeader
         val url = host.baseUrl.trimEnd('/').toHttpUrlOrNull()
             ?: throw DshAuthException("无效的地址: ${host.baseUrl}")
         val port = if (url.port != 80 && url.port != 443) url.port else url.scheme.let { if (it == "https") 443 else 80 }

@@ -1,0 +1,194 @@
+package io.github.yingfing.dshgo.data
+
+/**
+ * 远程 bootstrap（逐段移植 Dart 端 remote_bootstrap.dart）：
+ * 状态目录 `$HOME/.dsh-app-remote`（web.pid / web.log / web.cmd / web.st）。
+ * 复用存活实例，否则启动 `<launchCommand> --host 127.0.0.1 --port 0 --no-open`，
+ * 从日志里抓 `http://127.0.0.1:<port>?token=...` 拿端口与 token。
+ */
+object RemoteBootstrap {
+
+    const val DEFAULT_LAUNCH_COMMAND = "dsh web"
+    private const val TAG = "DSHAPP"
+    private const val STATE_DIR = "\$HOME/.dsh-app-remote"
+
+    data class Endpoint(val port: Int, val token: String, val reused: Boolean, val pid: Int?)
+
+    // ---- 脚本（POSIX sh） ----------------------------------------------------
+
+    /** 启动命令默认 `dsh web`；非默认命令跳过 PATH 探测（由用户保证可用）。 */
+    private fun dshSearch(): String = """
+if ! command -v dsh >/dev/null 2>&1; then
+  F=""
+  for c in "${'$'}HOME/.local/bin" "${'$'}HOME/.npm-global/bin" "${'$'}HOME/.npm/bin" "${'$'}HOME/.volta/bin" "${'$'}HOME/.bun/bin" \
+           "${'$'}HOME/.local/share/pnpm" "${'$'}HOME/Library/pnpm" /usr/local/bin /opt/homebrew/bin \
+           "${'$'}HOME"/.nvm/versions/node/*/bin "${'$'}HOME"/.local/share/fnm/node-versions/*/installation/bin; do
+    if [ -x "${'$'}c/dsh" ]; then F="${'$'}c"; fi
+  done
+  if [ -n "${'$'}F" ]; then PATH="${'$'}F:${'$'}PATH"; export PATH; fi
+fi
+if ! command -v dsh >/dev/null 2>&1; then printf 'DSHAPP nodsh\n'; exit 127; fi
+printf 'DSHAPP dsh %s\n' "${'$'}(command -v dsh)"
+""".trim() + "\n"
+
+    private fun prelude(): String = """
+umask 077
+D="$STATE_DIR"
+_st() {
+  if [ -r "/proc/${'$'}1/stat" ]; then
+    S=${'$'}(cat "/proc/${'$'}1/stat" 2>/dev/null) || return 1
+    S=${'$'}{S##*) }
+    set -- ${'$'}S
+    [ "${'$'}#" -ge 20 ] || return 1
+    shift 19
+    printf '%s\n' "${'$'}1"
+  else
+    ps -p "${'$'}1" -o lstart= 2>/dev/null
+  fi
+}
+ours() {
+  kill -0 "${'$'}1" 2>/dev/null || return 1
+  if [ -f "${'$'}D/web.st" ]; then
+    A=${'$'}(_st "${'$'}1") || return 1
+    B=${'$'}(cat "${'$'}D/web.st" 2>/dev/null) || return 1
+    [ -n "${'$'}A" ] && [ -n "${'$'}B" ] && [ "${'$'}A" = "${'$'}B" ]
+    return ${'$'}?
+  fi
+  A=${'$'}(ps -p "${'$'}1" -o args= 2>/dev/null) || return 1
+  case "${'$'}A" in
+    *'--host 127.0.0.1 --port 0 --no-open'*) return 0;;
+    *) return 1;;
+  esac
+}
+""".trim() + "\n"
+
+    private fun stopOld(): String = """
+if [ -f "${'$'}D/web.pid" ]; then
+  P=${'$'}(cat "${'$'}D/web.pid" 2>/dev/null)
+  if [ -n "${'$'}P" ] && ours "${'$'}P"; then
+    if command -v pkill >/dev/null 2>&1; then pkill -TERM -P "${'$'}P" 2>/dev/null; fi
+    kill "${'$'}P" 2>/dev/null
+    i=0; while kill -0 "${'$'}P" 2>/dev/null && [ ${'$'}i -lt 10 ]; do sleep 1; i=${'$'}((i+1)); done
+    ours "${'$'}P" && kill -9 "${'$'}P" 2>/dev/null
+  fi
+  rm -f "${'$'}D/web.pid"
+fi
+""".trim() + "\n"
+
+    fun probeScript(launchCommand: String): String = prelude() + """
+printf 'DSHAPP home %s\n' "${'$'}HOME"
+if [ -f "${'$'}D/web.pid" ]; then
+  P=${'$'}(cat "${'$'}D/web.pid" 2>/dev/null)
+  if [ -n "${'$'}P" ] && ours "${'$'}P"; then
+    printf 'DSHAPP alive %s\n' "${'$'}P"
+    if [ "${'$'}(cat "${'$'}D/web.cmd" 2>/dev/null)" = '${launchCommand.replace("'", "'\\''")}' ]; then printf 'DSHAPP samecmd\n'; fi
+    L=${'$'}(grep -E 'https?://[^ ]*[?&]token=' "${'$'}D/web.log" 2>/dev/null | tail -n 1)
+    printf 'DSHAPP url %s\n' "${'$'}L"
+  else
+    rm -f "${'$'}D/web.pid"
+  fi
+fi
+true
+""".trim() + "\n"
+
+    fun startScript(launchCommand: String, forceRestart: Boolean, startTimeoutSeconds: Int = 60): String {
+        val seconds = startTimeoutSeconds.coerceIn(5, 600)
+        val cmd = launchCommand.replace("'", "'\\''")
+        val b = StringBuilder(prelude())
+        b.append("printf 'DSHAPP home %s\\n' \"${'$'}HOME\"\n")
+        b.append("mkdir -p \"${'$'}D\" || { printf 'DSHAPP nodir\\n'; exit 70; }\n")
+        b.append("chmod 700 \"${'$'}D\" 2>/dev/null\n")
+        if (forceRestart) {
+            b.append(stopOld())
+        } else {
+            b.append("""
+if [ -f "${'$'}D/web.pid" ]; then
+  P=${'$'}(cat "${'$'}D/web.pid" 2>/dev/null)
+  if [ -n "${'$'}P" ] && ours "${'$'}P"; then printf 'DSHAPP shared\n'; exit 73; fi
+fi
+""")
+        }
+        if (launchCommand == DEFAULT_LAUNCH_COMMAND) b.append(dshSearch())
+        b.append("printf '%s' '$cmd' > \"${'$'}D/web.cmd\"\n")
+        b.append(": > \"${'$'}D/web.log\"\n")
+        b.append("NO_COLOR=1; export NO_COLOR\n")
+        b.append("N=\"\"; if command -v nohup >/dev/null 2>&1; then N=nohup; fi\n")
+        b.append("${'$'}N $cmd --host 127.0.0.1 --port 0 --no-open </dev/null >>\"${'$'}D/web.log\" 2>&1 &\n")
+        b.append("P=${'$'}!\n")
+        b.append("_st \"${'$'}P\" > \"${'$'}D/web.st\"\n")
+        b.append("printf '%s\\n' \"${'$'}P\" > \"${'$'}D/web.pid\"\n")
+        b.append("printf 'DSHAPP started %s\\n' \"${'$'}P\"\n")
+        b.append("i=0\n")
+        b.append("while [ ${'$'}i -lt $seconds ]; do\n")
+        b.append("  L=${'$'}(grep -E 'https?://[^ ]*[?&]token=' \"${'$'}D/web.log\" 2>/dev/null | tail -n 1)\n")
+        b.append("  if [ -n \"${'$'}L\" ]; then printf 'DSHAPP url %s\\n' \"${'$'}L\"; exit 0; fi\n")
+        b.append("  if ! kill -0 \"${'$'}P\" 2>/dev/null; then\n")
+        b.append("    printf 'DSHAPP exited\\n'; tail -n 20 \"${'$'}D/web.log\" 2>/dev/null | sed 's/^/DSHAPP log /'; exit 1\n")
+        b.append("  fi\n")
+        b.append("  sleep 1; i=${'$'}((i+1))\n")
+        b.append("done\n")
+        b.append("printf 'DSHAPP timeout\\n'; tail -n 20 \"${'$'}D/web.log\" 2>/dev/null | sed 's/^/DSHAPP log /'; exit 1\n")
+        return b.toString()
+    }
+
+    // ---- 输出解析 ------------------------------------------------------------
+
+    private data class Tagged(val key: String, val value: String)
+
+    private fun tagged(stdout: String): List<Tagged> = stdout.split('\n').mapNotNull { raw ->
+        val line = raw.trimEnd()
+        if (!line.startsWith("$TAG ")) return@mapNotNull null
+        val rest = line.substring(TAG.length + 1)
+        val space = rest.indexOf(' ')
+        if (space < 0) Tagged(rest, "") else Tagged(rest.substring(0, space), rest.substring(space + 1))
+    }
+
+    /** 从日志行解析 `http://127.0.0.1:<port>?token=...`。 */
+    fun parseLaunchUrl(line: String): Pair<Int, String>? {
+        val m = Regex("https?://[^ ]*[?&]token=([^ &]+)").find(line.trim()) ?: return null
+        val url = m.value
+        val port = Regex("127\\.0\\.0\\.1:(\\d+)").find(url)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return port to m.groupValues[1]
+    }
+
+    class BootstrapException(message: String) : SshException(message)
+
+    /** 探测：存活且命令一致则直接复用。 */
+    fun probe(ssh: SshTransport, launchCommand: String): Endpoint? {
+        val out = ssh.exec(probeScript(launchCommand), timeoutSeconds = 25)
+        var pid: Int? = null
+        var same = false
+        var url: String? = null
+        for (t in tagged(out)) when (t.key) {
+            "alive" -> pid = t.value.trim().toIntOrNull()
+            "samecmd" -> same = true
+            "url" -> url = t.value
+        }
+        if (pid != null && same && url != null) {
+            val (port, token) = parseLaunchUrl(url) ?: return null
+            return Endpoint(port, token, reused = true, pid = pid)
+        }
+        return null
+    }
+
+    /** 启动并等待日志出现 launch url。 */
+    fun start(ssh: SshTransport, launchCommand: String, forceRestart: Boolean = false): Endpoint {
+        val out = ssh.exec(startScript(launchCommand, forceRestart), timeoutSeconds = 110)
+        var pid: Int? = null
+        var url: String? = null
+        for (t in tagged(out)) when (t.key) {
+            "started" -> pid = t.value.trim().toIntOrNull()
+            "url" -> url = t.value
+        }
+        val parsed = url?.let { parseLaunchUrl(it) }
+            ?: throw BootstrapException(
+                "远程启动失败：${tagged(out).filter { it.key == "log" || it.key == "exited" || it.key == "timeout" || it.key == "nodsh" }
+                    .joinToString(" | ") { "${it.key} ${it.value}" }.ifBlank { out.take(300) }}",
+            )
+        return Endpoint(parsed.first, parsed.second, reused = false, pid = pid)
+    }
+
+    /** 探测 + 按需启动。 */
+    fun ensureRunning(ssh: SshTransport, launchCommand: String): Endpoint =
+        probe(ssh, launchCommand) ?: start(ssh, launchCommand)
+}
