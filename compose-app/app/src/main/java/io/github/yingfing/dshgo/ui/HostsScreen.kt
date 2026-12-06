@@ -209,11 +209,18 @@ class HostsViewModel : ViewModel() {
     }
 
     fun addAndConnect(name: String, url: String, token: String, cookie: String) {
-        val h = StoredHost(id = UUID.randomUUID().toString(), name = name, baseUrl = url,
-            launchToken = token, pastedCookie = cookie)
+        val h = StoredHost(id = UUID.randomUUID().toString(), name = name,
+            baseUrl = normalizeBaseUrl(url), launchToken = token, pastedCookie = cookie)
         hosts.value = hosts.value + h
         store.save(hosts.value)
         connect(h)
+    }
+
+    /** 局域网友好：`192.168.1.10:3080` 这类裸地址自动补 `http://`。 */
+    private fun normalizeBaseUrl(raw: String): String {
+        val s = raw.trim()
+        if (s.isEmpty()) return s
+        return if (!s.startsWith("http://") && !s.startsWith("https://")) "http://$s" else s
     }
 
     fun testActive() {
