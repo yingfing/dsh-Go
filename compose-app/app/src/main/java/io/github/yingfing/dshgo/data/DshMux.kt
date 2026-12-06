@@ -33,6 +33,16 @@ class DshMux(private val connection: DshConnection) {
     private val _ready = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val ready: SharedFlow<Unit> = _ready
 
+    /** `$events` 流上的主机事件（ready 之后的 waterfall/cancel/emit 原帧）。 */
+    private val _hostEvents = MutableSharedFlow<JSONObject>(
+        extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val hostEvents: SharedFlow<JSONObject> = _hostEvents
+
+    /** 当前 generation 的 clientId（$events/result 回答要用）。 */
+    fun clientId(): String = clientId
+
+    fun isReady(): Boolean = generation.get() > 0
+
     private val streams = HashMap<String, (Frame) -> Unit>()
     private var eventsId: String = ""
     private var pendingOpen = mutableListOf<Pair<String, Pair<String, JSONObject>>>() // (streamId, endpoint..args)
@@ -72,6 +82,8 @@ class DshMux(private val connection: DshConnection) {
                             .put("endpoint", pair.first).put("payload", pair.second))
                     }
                     _ready.tryEmit(Unit)
+                } else {
+                    _hostEvents.tryEmit(value)
                 }
             }
             return
@@ -107,6 +119,11 @@ class DshMux(private val connection: DshConnection) {
     fun cancel(streamId: String) {
         streams.remove(streamId)
         send(JSONObject().put("type", "cancel").put("streamId", streamId))
+    }
+
+    /** 上行一个 item（如终端 write/resize 命令）。 */
+    fun sendItem(streamId: String, value: JSONObject) {
+        send(JSONObject().put("type", "item").put("streamId", streamId).put("value", value))
     }
 
     fun close() {

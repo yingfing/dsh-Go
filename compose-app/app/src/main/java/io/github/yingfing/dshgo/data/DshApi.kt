@@ -137,6 +137,58 @@ class DshApi(
         awaitClose { job.cancel() }
     }
 
+    // ---- 审批（$events waterfall） --------------------------------------
+
+    data class ApprovalRequestUi(
+        val eventId: String,
+        val sessionId: String,
+        val toolName: String,
+        val callId: String?,
+        val reason: String?,
+        val displayReason: String?,
+    )
+
+    /** 订阅审批请求（waterfall `approval/request`）。 */
+    fun approvals(): Flow<ApprovalRequestUi> = kotlinx.coroutines.flow.callbackFlow {
+        val job = scope.launch {
+            mux.hostEvents.collect { f ->
+                if (f.optString("type") == "waterfall" && f.optString("event") == "approval/request") {
+                    val req = f.optJSONObject("request") ?: JSONObject()
+                    val display = req.optJSONObject("displayReason")
+                    trySend(ApprovalRequestUi(
+                        eventId = f.optString("eventId"),
+                        sessionId = f.optString("agentId"),
+                        toolName = req.optString("toolName", "tool"),
+                        callId = req.optString("callId").ifBlank { null },
+                        reason = req.optString("reason").ifBlank { null },
+                        displayReason = display?.optString("en")?.ifBlank { null },
+                    ))
+                }
+            }
+        }
+        awaitClose { job.cancel() }
+    }
+
+    /** 被取消的审批 eventId（waterfall cancel 帧）。 */
+    fun approvalCancellations(): Flow<String> = kotlinx.coroutines.flow.callbackFlow {
+        val job = scope.launch {
+            mux.hostEvents.collect { f ->
+                if (f.optString("type") == "cancel") trySend(f.optString("eventId"))
+            }
+        }
+        awaitClose { job.cancel() }
+    }
+
+    /** 回答审批：allowed-once / rejected / next（让其他客户端决定）。 */
+    fun respondApproval(eventId: String, decision: String) {
+        val outcome = if (decision == "next") JSONObject().put("kind", "next")
+        else JSONObject().put("kind", "result").put("value", decision)
+        connection.rpc("\$events/result", JSONObject()
+            .put("clientId", mux.clientId())
+            .put("eventId", eventId)
+            .put("outcome", outcome))
+    }
+
     private fun recordsOf(snapshot: JSONObject): List<ChatEntry> {
         val records = snapshot.optJSONArray("records") ?: JSONArray()
         return (0 until records.length()).mapNotNull { i ->

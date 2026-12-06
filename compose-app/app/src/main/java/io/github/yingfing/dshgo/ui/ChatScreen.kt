@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -51,6 +52,7 @@ import kotlinx.coroutines.withContext
 fun ChatScreen(
     sessionId: String,
     onBack: () -> Unit,
+    onOpenTerminal: () -> Unit = {},
     vm: ChatViewModel = viewModel(key = sessionId, factory = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = ChatViewModel(sessionId) as T
@@ -59,11 +61,41 @@ fun ChatScreen(
     val entries by vm.entries.collectAsState()
     val running by vm.running.collectAsState()
     val error by vm.error.collectAsState()
+    val approval by vm.pendingApproval.collectAsState()
     val listState = rememberLazyListState()
 
     // 新消息到达时滚到底
     LaunchedEffect(entries.size) {
         if (entries.isNotEmpty()) listState.animateScrollToItem(entries.size - 1)
+    }
+
+    // 审批弹窗
+    approval?.let { req ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { vm.dismissApproval(req) },
+            title = { Text("需要审批：${req.toolName}") },
+            text = {
+                Column {
+                    req.displayReason?.let { Text(it) }
+                    req.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { vm.respond(req, "allowed-once") }) {
+                    Text("允许一次")
+                }
+            },
+            dismissButton = {
+                Row {
+                    androidx.compose.material3.TextButton(onClick = { vm.respond(req, "rejected") }) {
+                        Text("拒绝")
+                    }
+                    androidx.compose.material3.TextButton(onClick = { vm.respond(req, "next") }) {
+                        Text("跳过")
+                    }
+                }
+            },
+        )
     }
 
     Scaffold(
@@ -74,6 +106,9 @@ fun ChatScreen(
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
                 },
                 actions = {
+                    IconButton(onClick = onOpenTerminal) {
+                        Icon(Icons.Filled.Terminal, "终端")
+                    }
                     if (running) IconButton(onClick = { vm.cancel() }) {
                         Icon(Icons.Filled.Stop, "停止", tint = MaterialTheme.colorScheme.error)
                     }
@@ -168,12 +203,43 @@ class ChatViewModel(private val sessionId: String) : ViewModel() {
     val entries = MutableStateFlow<List<ChatEntry>>(emptyList())
     val running = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
+    val pendingApproval = MutableStateFlow<io.github.yingfing.dshgo.data.DshApi.ApprovalRequestUi?>(null)
 
     private var unfollow: (() -> Unit)? = null
     private var promptJob: Job? = null
 
     init {
         startFollow()
+        startApprovals()
+    }
+
+    private fun startApprovals() {
+        val api = EnginePool.engine.value?.api ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            launch {
+                api.approvals().collect { req ->
+                    if (req.sessionId == sessionId) pendingApproval.value = req
+                }
+            }
+            launch {
+                api.approvalCancellations().collect { eventId ->
+                    if (pendingApproval.value?.eventId == eventId) pendingApproval.value = null
+                }
+            }
+        }
+    }
+
+    fun dismissApproval(req: io.github.yingfing.dshgo.data.DshApi.ApprovalRequestUi) {
+        if (pendingApproval.value == req) pendingApproval.value = null
+        respond(req, "next")  // 不决定就放行给其他客户端
+    }
+
+    fun respond(req: io.github.yingfing.dshgo.data.DshApi.ApprovalRequestUi, decision: String) {
+        val api = EnginePool.engine.value?.api ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try { api.respondApproval(req.eventId, decision) } catch (_: Exception) { }
+            if (pendingApproval.value == req) pendingApproval.value = null
+        }
     }
 
     private fun startFollow() {

@@ -79,6 +79,15 @@ fun AppRoot() {
                 ChatScreen(
                     sessionId = entry.arguments?.getString("sessionId") ?: "",
                     onBack = { nav.popBackStack() },
+                    onOpenTerminal = {
+                        nav.navigate("terminal/${entry.arguments?.getString("sessionId") ?: ""}")
+                    },
+                )
+            }
+            composable("terminal/{sessionId}") { entry ->
+                io.github.yingfing.dshgo.ui.TerminalScreen(
+                    sessionId = entry.arguments?.getString("sessionId") ?: "",
+                    onBack = { nav.popBackStack() },
                 )
             }
             composable("hosts") { HostsScreen() }
