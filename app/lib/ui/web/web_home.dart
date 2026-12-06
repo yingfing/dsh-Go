@@ -30,8 +30,6 @@ import '../../l10n/l10n.dart';
 import '../../links/app_links.dart';
 import '../../links/launcher_entries.dart';
 import '../../links/share_intake.dart';
-import '../../pets/overlay_channel.dart' show petOverlayChannelProvider;
-import '../../pets/pet_overlay_bridge.dart';
 import '../../state/android_features.dart';
 import '../../state/compose_inbox.dart';
 import '../../state/hosts_state.dart';
@@ -40,16 +38,11 @@ import '../../state/settings_state.dart';
 import '../../state/ui_mode_state.dart';
 import '../common/discard_guard.dart';
 import '../common/empty_view.dart';
-import '../companion/companion_tasks_page.dart';
-import '../companion/companion_page.dart';
-import '../forum/forum_link_host.dart';
 import '../notify/chat_alert_host.dart';
-import '../pets/pet_settings_page.dart';
 import '../remote/remote_web/remote_web_page.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import 'dsh_web_launcher.dart';
-import 'local_web_screen.dart';
 import 'web_handle.dart';
 import 'web_target.dart';
 import 'web_view_page.dart';
@@ -184,7 +177,7 @@ class _WebHomeState extends ConsumerState<WebHome> {
     final link = _link;
     void onSession(String? id) => _onSession(link, id);
     final Widget page = switch (access) {
-      LocalDshWeb() => LocalWebScreen(key: ObjectKey(link), handle: _handle, link: link, onSession: onSession),
+      LocalDshWeb() => _NoWeb(reason: appL10n.webConnectHostFirst(appL10n.commonRemoteHost), handle: _handle),
       SshDshWeb(:final url, :final hostName) => WebViewPage(
         // A new forward (reconnect) or layout switch: a new page.
         key: ValueKey((link, url, phoneLayout)),
@@ -213,42 +206,9 @@ class _WebHomeState extends ConsumerState<WebHome> {
     return ChatAlertHost(
       child: Stack(
         fit: StackFit.expand,
-        children: [page, const LinkHost(), const WebEntryHost(), const ForumLinkHost(), const _PetHost()],
+        children: [page, const LinkHost(), const WebEntryHost()],
       ),
     );
-  }
-}
-
-/// The floating pet outside the app, as on the native home: it hears every
-/// pet state, and its menu's 「宠物设置」 opens the settings page here.
-class _PetHost extends ConsumerStatefulWidget {
-  const _PetHost();
-
-  @override
-  ConsumerState<_PetHost> createState() => _PetHostState();
-}
-
-class _PetHostState extends ConsumerState<_PetHost> {
-  StreamSubscription<void>? _settings;
-
-  @override
-  void initState() {
-    super.initState();
-    _settings = ref.read(petOverlayChannelProvider).settingsRequests.listen((_) {
-      if (mounted) unawaited(PetSettingsPage.open(context));
-    });
-  }
-
-  @override
-  void dispose() {
-    unawaited(_settings?.cancel());
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    ref.listen<void>(petOverlayBridgeProvider, (_, _) {});
-    return const SizedBox.shrink();
   }
 }
 
@@ -386,19 +346,8 @@ class _WebEntryHostState extends ConsumerState<WebEntryHost> {
         // The page follows the current conversation (WebHome).
         ref.read(activeHostProvider.notifier).select(host);
         ref.read(currentSessionProvider.notifier).select(sessionId);
-      case OpenCompanionTaskEntry(:final taskId, :final taskRev):
-        if (mounted) {
-          await Navigator.of(context, rootNavigator: true).push(
-            MaterialPageRoute<void>(
-              builder: (_) => CompanionTasksPage(taskId: taskId, openedRevision: taskRev),
-            ),
-          );
-        }
-      case CompanionAssistantEntry():
-        if (mounted) await openCompanionAssistant(context, ref, entry);
-      case OpenCompanionEntry(:final room):
-        // As on the native home: her room, never the page's conversation.
-        if (room && mounted) await showCompanionRoom(context, ref);
+      default:
+        break;
     }
   }
 

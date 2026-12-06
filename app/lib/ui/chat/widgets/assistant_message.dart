@@ -17,7 +17,6 @@ import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../dsh_ui/dsh_ui.dart';
 import '../../plugins/native/message_plugin_menu.dart';
-import '../../share/share_entry.dart' show shareReply;
 import '../render/markdown_body.dart';
 import 'message_actions.dart';
 import 'message_selection.dart';
@@ -242,7 +241,6 @@ class _AssistantMessageState extends State<AssistantMessage> {
                     text: () => dshUiPlainText(text),
                     onBranch: widget.onBranch,
                     branching: widget.branching,
-                    onShare: () => shareReply(context, widget.item),
                     onReadAloud: () => readAloudReply(context, widget.item.key, dshUiPlainText(text)),
                     reading: ref.watch(readAloudProvider.select((s) => s.phaseOf(widget.item.key))),
                     onRegenerate: widget.onRegenerate,
@@ -377,7 +375,7 @@ class _AssistantMessageState extends State<AssistantMessage> {
       case MessageAction.quote:
         onQuote?.call(text);
       case MessageAction.share:
-        await shareReply(context, widget.item);
+        break;
       case MessageAction.readAloud:
         readAloudReply(context, widget.item.key, text);
       case MessageAction.regenerate:

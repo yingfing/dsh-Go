@@ -307,3 +307,10 @@ class _RingPainter extends CustomPainter {
   bool shouldRepaint(_RingPainter old) =>
       old.color != color || old.track != track || old.tone != tone || old.phase != phase;
 }
+
+/// Shortens a bundled/installed runtime version for a table row.
+String shortRuntimeVersion(String? v) {
+  if (v == null || v.isEmpty) return '—';
+  final m = RegExp(r'^(r\d+)-.*-([0-9a-f]{8,})$').firstMatch(v);
+  return m == null ? v : '${m.group(1)} · ${m.group(2)!.substring(0, 8)}';
+}

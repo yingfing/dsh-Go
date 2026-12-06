@@ -23,14 +23,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../pets/overlay_channel.dart';
-import '../pets/pet_prefs.dart';
 import '../runtime/background_net.dart' show backgroundSettingsProvider;
-import '../runtime/runtime_bridge.dart' show RuntimePhase;
-import '../runtime/runtime_state.dart';
 import '../ui/chat/voice/voice_bridge.dart' show VoicePermission;
 import 'android_features.dart';
-import 'engine_control.dart';
 import 'notify_state.dart';
 import 'phone_state.dart';
 import 'settings_state.dart';
@@ -61,7 +56,6 @@ List<AccessFeature> accessFeaturesFor(String os) => switch (os) {
   'ohos' => const [AccessFeature.alerts, AccessFeature.systemActions, AccessFeature.voice],
   _ when androidSystemFeaturesOn(os) => const [
     AccessFeature.files,
-    AccessFeature.pet,
     AccessFeature.phone,
     AccessFeature.background,
     AccessFeature.voice,
@@ -141,7 +135,6 @@ List<AccessItem> accessItemsFor(AccessFeature feature, String? vendor) {
   final own = vendorSwitches[vendor] ?? const <AccessItem>[];
   final items = switch (feature) {
     AccessFeature.files => [AccessItem.storage],
-    AccessFeature.pet => [AccessItem.overlay],
     AccessFeature.phone => [AccessItem.accessibility, AccessItem.notifications, AccessItem.popup],
     AccessFeature.background => [
       AccessItem.notifications,
@@ -152,6 +145,7 @@ List<AccessItem> accessItemsFor(AccessFeature feature, String? vendor) {
     AccessFeature.voice => [AccessItem.mic],
     AccessFeature.alerts => [AccessItem.notifications],
     AccessFeature.systemActions => <AccessItem>[],
+    AccessFeature.pet => [AccessItem.notifications],
   };
   return [
     for (final item in AccessItem.values)
@@ -308,9 +302,9 @@ class SystemAccessDriver implements AccessDriver {
 
   @override
   Future<AccessReadings> read() async {
-    // Only what [accessFeaturesFor] offers there: the runtime's storage and
-    // battery answers on HarmonyOS and iOS aren't readings (always not granted,
-    // an error) and the rest has no native side. Unread, none can show as off.
+    // Only what [accessFeaturesFor] offers there: storage, battery and the
+    // makers' pages went away with the on-device engine's native side, so
+    // those readings stay unknown. Unread, none can show as off.
     if (!androidSystemFeaturesOn(ref.read(operatingSystemProvider))) {
       final mic = _readMic();
       final notify = _readNotifications();
@@ -318,48 +312,34 @@ class SystemAccessDriver implements AccessDriver {
       ref.invalidate(notifySystemStatusProvider);
       return readings;
     }
-    final bridge = ref.read(runtimeBridgeProvider);
     final phone = ref.read(phoneProvider.notifier);
-    final pet = ref.read(petOverlayProvider.notifier);
     final info = _safe(() => ref.read(backgroundSettingsProvider.future));
     final mic = _readMic();
-    final storage = _safe(() async => (await bridge.storageStatus()).granted);
     final notify = _readNotifications();
-    final battery = _safe(bridge.batteryExempt);
-    final metered = _safe(bridge.networkMetered);
     final phoneRead = _safe(() async {
       await phone.refreshStatus();
       return true;
     });
-    final overlay = _safe(pet.refresh);
     await phoneRead;
     final status = ref.read(phoneProvider).status;
-    final petStatus = await overlay;
     final settings = await info;
     // Keep the pages that show the same facts in step.
-    ref.invalidate(batteryExemptProvider);
     ref.invalidate(notifySystemStatusProvider);
     return AccessReadings(
       vendor: settings?.vendor,
       appLabel: settings?.label,
       mic: await mic,
-      storage: await storage,
       notifications: await notify,
-      battery: await battery,
       accessibility: status.ready ? status.a11y.enabled : null,
-      overlay: petStatus == null || !petStatus.native ? null : petStatus.permission.usable,
-      overlayBlocked: petStatus?.permission == PetOverlayPermission.blocked,
       restricted: status.device.restricted,
-      sdk: status.device.sdkInt ?? (petStatus?.sdk == 0 ? null : petStatus?.sdk),
+      sdk: status.device.sdkInt,
       manufacturer: status.device.manufacturer,
       sideloaded: status.device.sideloaded,
-      metered: await metered,
     );
   }
 
   @override
   Future<bool> open(AccessItem item, {bool again = false}) async {
-    final bridge = ref.read(runtimeBridgeProvider);
     final opened = await _safe<bool>(() async {
       switch (item) {
         case AccessItem.mic:
@@ -368,13 +348,9 @@ class SystemAccessDriver implements AccessDriver {
           if (await voice.requestPermission() == VoicePermission.blocked) await voice.openSettings();
           return true;
         case AccessItem.storage:
-          final access = await bridge.requestStorage();
-          if (access.granted) return true;
-          // The device ignores legacy storage: 「所有文件访问」 is the way.
-          if (access.permission && !access.legacy) return bridge.openAllFilesAccess();
-          // Denied again: the dialog won't come back, the app's page will.
-          if (again) return ref.read(phoneProvider.notifier).openAppDetails();
-          return true;
+          // The storage channel went away with the on-device engine's native
+          // side: the app's own page is all that is left.
+          return ref.read(phoneProvider.notifier).openAppDetails();
         case AccessItem.notifications:
           final notify = ref.read(notifyChannelProvider);
           if (again || androidSystemFeaturesOn(ref.read(operatingSystemProvider))) return notify.openSettings();
@@ -383,16 +359,12 @@ class SystemAccessDriver implements AccessDriver {
           await notify.requestPermission();
           return true;
         case AccessItem.battery:
-          return await bridge.requestBatteryExempt() ?? false;
         case AccessItem.vendorBackground || AccessItem.autostart || AccessItem.popup:
-          return await bridge.openVendorSettings(item.vendorWire!) != null;
+          return false;
         case AccessItem.accessibility:
           return ref.read(phoneProvider.notifier).openAccessibilitySettings();
         case AccessItem.overlay:
-          // On with it: the pet is what the permission is for. A vivo switch the
-          // system doesn't report opens the app's page instead.
-          await ref.read(petOverlayProvider.notifier).turnOn();
-          return true;
+          return false;
       }
     });
     return opened ?? false;
@@ -571,12 +543,9 @@ class AccessSetupController extends Notifier<AccessSetup> {
     await clear();
   }
 
-  /// Turns on what was picked, as far as the phone allows: 访问手机文件 once
-  /// files may be reached, 手机操控 (its disclosure was accepted on the pick),
-  /// the default pet unless one was chosen, its floating window once it can
-  /// be drawn. An engine running or starting restarts once
-  /// so its mounts and tools follow: one starting already took the old
-  /// settings with it.
+  /// Turns on what was picked, as far as the phone allows: 手机操控 (its
+  /// disclosure was accepted on the pick) and 系统操作. Files and voice need
+  /// no further step here.
   Future<void> apply(AccessReadings readings) async {
     final features = state.features ?? const <AccessFeature>{};
     // Each on its own: one that fails (no native side) leaves the others.
@@ -588,16 +557,13 @@ class AccessSetupController extends Notifier<AccessSetup> {
       }
     }
 
-    var restart = false;
     if (features.contains(AccessFeature.files) &&
         readings.storage == true &&
         !ref.read(settingsProvider).phoneStorage) {
       await attempt(() => ref.read(settingsProvider.notifier).setPhoneStorage(true));
-      restart = true;
     }
-    var restarting = false;
     if (features.contains(AccessFeature.phone) && !ref.read(phoneProvider).status.enabled) {
-      restarting = (await attempt(() => ref.read(phoneProvider.notifier).setEnabled(true)))?.restarting ?? false;
+      await attempt(() => ref.read(phoneProvider.notifier).setEnabled(true));
     }
     if (features.contains(AccessFeature.phone)) {
       // The pick's 确认方式, if it didn't go in then; still pending after this,
@@ -606,18 +572,6 @@ class AccessSetupController extends Notifier<AccessSetup> {
     }
     if (features.contains(AccessFeature.systemActions)) {
       await attempt(() => ref.read(systemActionsProvider.notifier).setEnabled(true));
-    }
-    final phase = ref.read(localRuntimeProvider).status.phase;
-    if (restart && !restarting && (phase == RuntimePhase.running || phase == RuntimePhase.starting)) {
-      unawaited(EngineControl.restart(ref.container));
-    }
-    if (features.contains(AccessFeature.pet)) {
-      // The pet itself, or the floating window has nothing to show (a light
-      // phone starts without one). Also in the app when the window stays off.
-      await attempt(ref.read(petPrefsProvider.notifier).adoptDefault);
-      if (readings.overlay == true && !ref.read(petOverlayProvider).working) {
-        await attempt(ref.read(petOverlayProvider.notifier).turnOn);
-      }
     }
   }
 }

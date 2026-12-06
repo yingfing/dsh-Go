@@ -57,10 +57,9 @@ Future<String> startConversation(WidgetRef ref, ConversationPlan plan) async {
   final String id;
   if (plan.workspaceId == null) {
     id = await ref.read(sessionsProvider.notifier).create();
-  } else {
-    id = (await conn.client.createSession(workspaceId: plan.workspaceId)).sessionId;
-    final safeMode = ref.read(localRuntimeProvider).status.inSafeMode;
-    if (conn.isLocal && !safeMode && ref.read(settingsProvider).autoApproveCommands) {
+    } else {
+      id = (await conn.client.createSession(workspaceId: plan.workspaceId)).sessionId;
+      if (conn.isLocal && ref.read(settingsProvider).autoApproveCommands) {
       try {
         await conn.client.setPermissionPreset(id, 'danger-full-access');
       } on Object {

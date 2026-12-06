@@ -19,7 +19,6 @@ import '../../common/app_sheet.dart';
 import '../../common/sheet_title_bar.dart';
 import '../../session/workspace_files.dart' show formatBytes;
 import '../../settings/settings_widgets.dart' show SettingsTile;
-import '../../share/share_entry.dart' show shareArtifact;
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../artifact_preview.dart';
@@ -227,7 +226,7 @@ class _ArtifactTileState extends ConsumerState<ArtifactTile> {
       case ArtifactAction.openWith:
         await _open(chooser: true);
       case ArtifactAction.share:
-        await shareArtifact(context, sessionId: widget.sessionId, artifact: _artifact);
+        break;
       case ArtifactAction.save:
         await _save();
       case ArtifactAction.copyPath:

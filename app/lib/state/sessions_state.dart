@@ -633,10 +633,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
       checkCurrent: checkCurrent,
     );
     checkCurrent();
-    // Safe mode keeps the default preset: the agent there repairs the engine
-    // with a full shell already, and every command should still be asked.
-    final safeMode = ref.read(localRuntimeProvider).status.inSafeMode;
-    if (autoApprove && conn.isLocal && !safeMode && ref.read(settingsProvider).autoApproveCommands) {
+    if (autoApprove && conn.isLocal && ref.read(settingsProvider).autoApproveCommands) {
       try {
         await conn.client.setPermissionPreset(created.sessionId, 'danger-full-access');
       } catch (_) {

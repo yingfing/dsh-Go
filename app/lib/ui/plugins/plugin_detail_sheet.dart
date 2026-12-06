@@ -9,9 +9,7 @@ import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../plugins/native/native_state.dart';
 import '../../plugins/seams/seams.dart' show PluginSeat, SeatPlacement, Slots, seatPlanProvider;
-import '../../share_code/plugin_share.dart' show sharedPluginFromBundle;
 import '../../state/plugin_config/plugin_config_state.dart';
-import '../../links/plugin_links.dart' show marketPluginLink;
 import '../../state/plugins_state.dart';
 import '../../state/runtime_capabilities_state.dart';
 import '../../update/version.dart';
@@ -19,13 +17,11 @@ import '../common/app_sheet.dart';
 import '../common/list_page_row.dart';
 import '../common/sheet_navigator.dart';
 import '../engine_settings/engine_settings_page.dart';
-import '../share_code/plugin_share_sheet.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'config/plugin_config_entries.dart';
 import 'market_disclaimer.dart';
 import 'market_widgets.dart';
-import 'plugin_reload_action.dart';
 import 'native/native_plugin_section.dart';
 import 'plugin_actions.dart';
 import 'plugin_load_status.dart';
@@ -82,17 +78,6 @@ String _sourceText(MarketVersion version) => switch (version.source) {
   MarketGitSource(:final url) => 'Git · ${Uri.tryParse(url)?.path.replaceFirst('/', '') ?? url}',
 };
 
-/// The share key in a plugin sheet's header.
-class _ShareKey extends StatelessWidget {
-  const _ShareKey({required this.onPressed});
-
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) =>
-      SheetIconButton(icon: AppIcons.share, tooltip: context.l10n.hubPluginShare, onPressed: onPressed);
-}
-
 class MarketPluginSheet extends ConsumerWidget {
   const MarketPluginSheet({super.key, required this.entry, this.ownerRoute});
 
@@ -137,18 +122,6 @@ class MarketPluginSheet extends ConsumerWidget {
         SheetHeader(
           l10n.hubPluginDetails,
           actions: [
-            _ShareKey(
-              onPressed: () => unawaited(
-                shareMarketPlugin(
-                  context,
-                  plugin,
-                  card: entry,
-                  // The official market's page for it (§6); the share-code
-                  // link for plugins only dshfind lists.
-                  webLink: listing == null ? null : marketPluginLink(plugin.name),
-                ),
-              ),
-            ),
           ],
         ),
         Expanded(
@@ -437,9 +410,6 @@ class BundleSheet extends ConsumerWidget {
       }
     }
 
-    // Local installs can't be shared; a market entry adds the picture card.
-    final shareable = !gone && sharedPluginFromBundle(bundle) != null;
-    final market = shareable ? ref.watch(marketCatalogProvider.select((c) => c.value?.byName[bundle.name])) : null;
     // The official market's entry: a newer pinned version, or this one withdrawn.
     final listed = gone ? null : ref.watch(officialMarketProvider.select((c) => c.value?.byName[bundle.name]));
     final update = listed != null && marketInstallStatus(listed.plugin, [bundle]) == MarketInstallStatus.updateAvailable
@@ -454,9 +424,7 @@ class BundleSheet extends ConsumerWidget {
       children: [
         SheetHeader(
           title ?? l10n.hubPluginDetails,
-          actions: [
-            if (shareable) _ShareKey(onPressed: () => unawaited(shareInstalledPlugin(context, bundle, card: market))),
-          ],
+          actions: const [],
         ),
         Expanded(
           child: ListView(
@@ -540,7 +508,6 @@ class BundleSheet extends ConsumerWidget {
                     style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.6),
                   ),
                 ),
-              if (!gone) PluginReloadAction(bundle: bundle),
               if (configSeats.isNotEmpty) ...[
                 // A third-party plugin's own config page in DSH Web: its
                 // schema form, its island page, or the way to DSH Web.

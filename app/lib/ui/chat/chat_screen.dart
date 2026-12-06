@@ -24,7 +24,6 @@ import '../../speech/read_aloud.dart';
 import '../../speech/voice_cloud.dart';
 import '../../state/android_features.dart';
 import '../../state/account_state.dart';
-import '../speech/voice_call_page.dart';
 import '../../state/streaming_asr_state.dart';
 import '../../state/streaming_pcm_state.dart';
 import '../../voice/live_words.dart';
@@ -55,7 +54,6 @@ import '../../state/new_chat_modes.dart';
 import '../../state/notify_state.dart' show isViewedChat, viewedChatProvider;
 import '../../state/session_search.dart' show folderLabel;
 import '../../state/reply_versions_state.dart';
-import '../../state/safe_mode_state.dart';
 import '../../state/session_modes.dart';
 import '../../state/sessions_state.dart';
 import '../../state/settings_state.dart';
@@ -74,16 +72,11 @@ import '../common/smooth_size.dart';
 import '../common/status_dot.dart';
 import '../features/all_features_page.dart';
 import '../features/session_export_page.dart';
-import '../onboarding/local_install.dart';
-import '../pets/pet_perch.dart';
-import '../pets/pet_stage.dart';
 import '../plugins/native/composer_strip.dart' show ComposerStripSlot;
 import '../plugins/native/native_composer_bar.dart';
 import '../plugins/native/native_taps.dart' show NativeComposerHost, NativeComposerScope, runNativeAction;
 import '../plugins/seats/plugin_overlay_layer.dart';
 import '../remote/host_status.dart';
-import '../safe_mode/engine_failure_card.dart';
-import '../safe_mode/safe_mode_banner.dart';
 import '../session/session_detail_page.dart';
 import '../settings/media_settings_page.dart' show MediaSettingsPage, showMediaInstallSheet, showMediaUnavailableSheet;
 import '../settings/settings_widgets.dart' show SettingsTile;
@@ -504,23 +497,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ref.read(balanceProvider.notifier).refresh();
       // Asked for from another page before this one was built.
-      if (mounted && ref.read(repairDraftProvider) != null) _takeRepairDraft();
       if (mounted && ref.read(composerInsertProvider) != null) {
         _takeComposerInsert();
       }
       if (mounted && ref.read(readyComposeProvider) != null) _takeCompose();
     });
-  }
-
-  void _takeRepairDraft() {
-    final text = ref.read(repairDraftProvider.notifier).take();
-    if (text == null || !mounted) return;
-    ref.read(currentSessionProvider.notifier).select(null);
-    _input.value = TextEditingValue(
-      text: text,
-      selection: TextSelection.collapsed(offset: text.length),
-    );
-    _focus.requestFocus();
   }
 
   /// Skills handed over from 技能: `/name` alone is then a message, never a
@@ -1187,12 +1168,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         files: canStageFiles(ref.read(activeConnectionProvider).value, ref.read(activeHostProvider)),
         sessionId: ref.read(currentSessionProvider),
         generate: ref.read(mediaPluginProvider) != MediaPluginState.absent,
-        call: true,
+        call: false,
       );
-      if (choice is CallChoice) {
-        if (ownsDraft() && mounted) await _startCall(ownsDraft);
-        return;
-      }
       if (choice is GenerateChoice) {
         if (ownsDraft()) _enterGenerate();
         return;
@@ -1596,51 +1573,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     showUsageSheet(context, sessionId: sessionId, model: model, speed: speedFigure(tracesTokensPerSecond(turns)));
   }
 
-  /// The header's 语音通话 key: a call with the conversation on screen.
-  void _callFromHeader() {
-    Feel.tick();
-    final scope = _draftScope;
-    unawaited(_startCall(() => mounted && identical(_draftScope, scope)));
-  }
-
-  /// 「语音通话」 with this conversation (a new chat gets its conversation
-  /// with the first thing said); [ownsDraft]: still the conversation it was asked from.
-  Future<void> _startCall(bool Function() ownsDraft) async {
-    final host = ref.read(activeHostProvider);
-    // Dictation gives the microphone back first (what it heard so far goes, as on a draft switch).
-    await _voice.cancel();
-    if (!mounted || !ownsDraft() || ref.read(activeHostProvider) != host) return;
-    final sessionId = ref.read(currentSessionProvider);
-    final listed = sessionId == null ? null : ref.read(chatProvider(sessionId)).title;
-    final title = listed != null && listed.trim().isNotEmpty ? chatTitleShown(listed.trim()) : appL10n.commonNewChat;
-    // The call stays with the conversation it began in, whatever is opened meanwhile.
-    var pinned = sessionId;
-    unawaited(
-      openChatCall(
-        context,
-        title: title,
-        session: () async {
-          // Another host now: its conversation of the same id is not this call's.
-          if (!mounted || ref.read(activeHostProvider) != host) return null;
-          final id = pinned;
-          if (id == null) {
-            // Begun on the new-chat screen: another conversation opened since is not this call's.
-            if (ref.read(currentSessionProvider) != null) return null;
-            String? created;
-            final made = await _ensureSession(isCurrent: () => mounted, onCreated: (id) => created = id);
-            // Made but its picks failed to apply: still this call's, the next line retries them.
-            pinned = made ?? created;
-            return made;
-          }
-          // Picks it still owes (a failed apply on the new-chat screen) are settled before it is spoken to.
-          final owed = ref.read(owedSetupsProvider.notifier).of(host, id);
-          if (owed != null && !await _applyOwedSetup(host, id, owed, () => mounted)) return null;
-          return id;
-        },
-      ),
-    );
-  }
-
   /// The stop key; what waits in the inbox goes right away (see
   /// [ChatController.cancel]).
   Future<void> _stop() async {
@@ -1729,12 +1661,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final local = host.isLocal;
     final starting = local && ref.watch(localRuntimeProvider.select((s) => s.status.phase == RuntimePhase.starting));
     final tidying = starting && ref.watch(localRuntimeProvider.select((s) => s.status.tidyingFiles));
-    // The engine stopped on its own: the failure card above the empty state
-    // carries the recovery, so the empty state offers no second one.
-    final failureCard = local && ref.watch(localRuntimeProvider.select((s) => EngineFailureCard.visibleFor(s.status)));
     // 本机 down for good: no runtime (notInstalled), or stopped with auto
     // start off (installed). Null otherwise.
-    final localIdle = local && !failureCard
+    final localIdle = local
         ? ref.watch(
             localRuntimeProvider.select(
               (s) => s.status.runtimeMissing
@@ -1746,16 +1675,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
           )
         : null;
     final idle = switch (localIdle) {
-      RuntimePhase.notInstalled => switch (localMissingCopy(
-        l10n,
-        available: ref.watch(localRuntimeProvider.select((s) => s.available)),
-      )) {
-        final copy => ChatIdleAction(
-          message: copy.title,
-          label: copy.action,
-          onTap: () => unawaited(openLocalInstall(context)),
-        ),
-      },
+      RuntimePhase.notInstalled => null,
       RuntimePhase.installed => ChatIdleAction(
         message: l10n.shellEngineNotRunning,
         label: l10n.shellStartEngine,
@@ -1809,11 +1729,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final contextFraction = sessionId == null
         ? null
         : ref.watch(sessionUsageProvider(sessionId).select((u) => u.contextFraction));
-    // 「帮我修复」: a fresh chat with the repair prompt in the composer,
-    // not sent — the person reads it first.
-    ref.listen(repairDraftProvider, (_, next) {
-      if (next != null) _takeRepairDraft();
-    });
     ref.listen(composerInsertProvider, (_, next) {
       if (next != null) _takeComposerInsert();
     });
@@ -2027,15 +1942,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         Scaffold(
           backgroundColor: Colors.transparent,
           resizeToAvoidBottomInset: true,
-          // The pet stands over the page on the capsules above the
-          // composer (they report themselves with PetPerch).
           body: NativeComposerScope(
             host: _nativeHost,
             ref: ref,
-            child: PetStage(
-              sessionId: sessionId,
-              aside: typing,
-              child: CustomMultiChildLayout(
+            child: CustomMultiChildLayout(
                 delegate: _ChatLayout(_veilHeight),
                 children: [
                   LayoutId(
@@ -2049,10 +1959,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    // The on-device engine stopped on its
-                                    // own (a remote host has its own errors).
-                                    if (failureCard)
-                                      const EngineFailureCard(padding: EdgeInsets.fromLTRB(16, 0, 16, 20)),
                                     ChatEmptyState(
                                       connected: connected,
                                       suggestions: ref.watch(settingsProvider.select((s) => s.chatSuggestions))
@@ -2062,7 +1968,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                       starting: starting,
                                       tidying: tidying,
                                       idle: idle,
-                                      onReconnect: connAsync.hasError && !connAsync.isLoading && !failureCard
+                                      onReconnect: connAsync.hasError && !connAsync.isLoading
                                           ? _reconnect
                                           : null,
                                       onSuggestion: _onSuggestion,
@@ -2160,7 +2066,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                 Feel.tick();
                                 ref.read(currentSessionProvider.notifier).select(null);
                               },
-                        onCall: isChild ? null : _callFromHeader,
+                        onCall: null,
                         // The title pill opens the whole session's details (on a
                         // wide window it folds and unfolds the panel beside us).
                         onTitleTap: sessionId == null
@@ -2193,15 +2099,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                             final live = connected && !readOnly;
                             final mention = live && _mentions.isOpen;
                             final content = live && !mention ? _slashContent(commands) : null;
-                            // The pet steps aside while a panel is up.
                             return PopScope<Object?>(
                               canPop: content == null,
                               onPopInvokedWithResult: (didPop, _) {
                                 if (!didPop) _dismissSlashPalette();
                               },
-                              child: PetCover(
-                                active: mention || content != null,
-                                child: AnimatedSwitcher(
+                              child: AnimatedSwitcher(
                                   duration: AppMotion.of(context, AppMotion.quick),
                                   switchInCurve: AppMotion.enter,
                                   switchOutCurve: AppMotion.exit,
@@ -2224,7 +2127,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                           child: SlashPalette(content: content, onPick: _pick),
                                         ),
                                 ),
-                              ),
                             );
                           },
                         ),
@@ -2247,11 +2149,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                               mainAxisSize: MainAxisSize.min,
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                // Banners are capsules too: the pet stands on
-                                // the topmost one (an empty slot is 0 high).
-                                PetPerch(
-                                  kind: PerchKind.banner,
-                                  child: SmoothSize(
+                                SmoothSize(
                                     duration: AppMotion.of(context, AppMotion.standard),
                                     curve: AppMotion.std,
                                     alignment: Alignment.bottomCenter,
@@ -2304,10 +2202,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                             ),
                                           ),
                                   ),
-                                ),
-                                PetPerch(
-                                  kind: PerchKind.banner,
-                                  child: SmoothSize(
+                                SmoothSize(
                                     duration: AppMotion.of(context, AppMotion.standard),
                                     curve: AppMotion.std,
                                     alignment: Alignment.bottomCenter,
@@ -2315,15 +2210,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                         ? const _BalanceBannerSlot()
                                         : const SizedBox(width: double.infinity),
                                   ),
-                                ),
                                 // Safe mode / trial banner; draws nothing otherwise.
-                                const PetPerch(
-                                  kind: PerchKind.banner,
-                                  child: SafeModeBanner(padding: EdgeInsets.only(bottom: 8)),
-                                ),
-                                PetPerch(
-                                  kind: PerchKind.banner,
-                                  child: SmoothSize(
+                                                                SmoothSize(
                                     duration: AppMotion.of(context, AppMotion.standard),
                                     curve: AppMotion.std,
                                     alignment: Alignment.bottomCenter,
@@ -2334,7 +2222,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                           )
                                         : const SizedBox(width: double.infinity),
                                   ),
-                                ),
                                 SmoothSize(
                                   duration: AppMotion.of(context, AppMotion.standard),
                                   curve: AppMotion.std,
@@ -2352,7 +2239,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                       padding: const EdgeInsets.only(bottom: 8),
                                       child: Align(
                                         alignment: Alignment.centerLeft,
-                                        child: PetPerch(kind: PerchKind.banner, child: pill),
+                                        child: pill,
                                       ),
                                     ),
                                     null => const SizedBox(width: double.infinity),
@@ -2531,7 +2418,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                   ),
                 ],
               ),
-            ),
           ),
         ),
       ),

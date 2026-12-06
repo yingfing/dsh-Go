@@ -3,7 +3,6 @@ import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../runtime/runtime_state.dart';
 import 'phone_state.dart';
 
 // Until the first list succeeds, deliver each live outcome before that event can refresh the listing.
@@ -23,9 +22,6 @@ class PhoneSkillsController extends AsyncNotifier<PhoneSkillListing> {
   @override
   Future<PhoneSkillListing> build() async {
     final owner = ref;
-    // Installation can make a previously unreadable skill home available after
-    // the initial retries are exhausted. Ordinary engine starts do not reread it.
-    owner.watch(localRuntimeProvider.select((s) => s.status.installedVersion));
     final channel = owner.read(phoneChannelProvider);
     final outcomes = owner.read(_skillOutcomesProvider);
     var initialRead = true;

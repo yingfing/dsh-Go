@@ -15,12 +15,8 @@ import '../../l10n/l10n.dart';
 import '../../share_code/conversation_html.dart';
 import '../../share_code/conversation_share.dart' show prefixKeepingPairs;
 import '../../share_code/share_codec.dart' show shareFileExtension, shareFileMime;
-import '../../share_hosted/hosted_client.dart' show HostedShareException;
-import '../share_hosted/hosted_link_maker.dart' show hostedConversationLinkMaker;
 import '../../state/artifacts.dart' show FilesChannel, filesChannelProvider;
 
-/// 「我的分享链接」 for the share panel's link page.
-export '../share_hosted/manage_links_button.dart' show ManageLinksButton;
 
 /// The file forms of a shared conversation.
 enum ConversationFormat {
@@ -170,7 +166,7 @@ class ConversationLinkRestoreUnsaved implements Exception {
 
 abstract class ConversationLinkMaker {
   /// [fileBytes] is the `.dshgo` file's UTF-8 text; [title] names it in
-  /// 「我的分享链接」. Throws [HostedShareException] (its `message` is for the
+  /// 「我的分享链接」. Throws [Exception] (its `message` is for the
   /// person).
   Future<ConversationLink> upload(Uint8List fileBytes, LinkExpiry expiry, {required String title});
 
@@ -185,7 +181,8 @@ abstract class ConversationLinkMaker {
   Duration get undoWindow;
 }
 
-final conversationLinkMakerProvider = Provider<ConversationLinkMaker?>(hostedConversationLinkMaker);
+/// Remote-only: the hosted share maker is gone, so 「链接」 leaves the share sheet.
+final conversationLinkMakerProvider = Provider<ConversationLinkMaker?>((ref) => null);
 
 /// The bytes a link maker uploads.
 Uint8List conversationFileBytes(String fileText) => Uint8List.fromList(utf8.encode(fileText));

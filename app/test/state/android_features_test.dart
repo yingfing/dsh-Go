@@ -32,7 +32,6 @@ import 'package:dsh_app/ui/pets/pet_settings_page.dart';
 import 'package:dsh_app/ui/phone/phone_control_screen.dart';
 import 'package:dsh_app/ui/phone/system_actions_page.dart';
 import 'package:dsh_app/ui/plugins/native/native_taps.dart' show openNativePage;
-import 'package:dsh_app/ui/safe_mode/engine_failure_card.dart';
 import 'package:dsh_app/ui/settings/appearance/app_icon_picker.dart';
 import 'package:dsh_app/ui/settings/appearance/appearance_page.dart';
 import 'package:dsh_app/ui/settings/appearance/icon_shortcut_sheet.dart';
@@ -642,31 +641,6 @@ void main() {
       expect(find.text(_zh.phoneEngineKeepAliveHint), findsNothing);
     });
 
-    final killed = RuntimeStatus(
-      phase: RuntimePhase.error,
-      bundledVersion: 'r4',
-      installedVersion: 'r4',
-      failure: RuntimeFailure(kind: FailureKind.killed, at: failedAt),
-    );
-
-    for (final android in [true, false]) {
-      testWidgets('killed: the failure card with android=$android', (tester) async {
-        usePhoneSurface(tester);
-        await tester.pumpWidget(
-          goldenApp(
-            home: const Scaffold(body: EngineFailureCard()),
-            brightness: Brightness.light,
-            overrides: [
-              ..._on(android: android, status: killed),
-              ...bridge(),
-            ],
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text(_zh.phoneFailureKilled), findsOneWidget);
-        expect(find.text(_zh.phoneEngineKeepAlive), findsOneWidget);
-        expect(find.text(_zh.commonRetry), findsOneWidget);
-      });
     }
   });
 

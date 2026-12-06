@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../companion/companion_float.dart' show companionFloatStoreProvider;
+import '../companion/companion_float.dart' show loadCompanionStore;
 import '../pets/overlay_channel.dart' show petOverlayChannelProvider;
 import '../pets/pet_library.dart';
 import '../pets/pet_prefs.dart';
@@ -65,7 +65,7 @@ final workshopClientProvider = FutureProvider<WorkshopClient>((ref) async {
 final workshopPackagesProvider = FutureProvider<WorkshopPackages>((ref) async {
   final pets = ref.watch(petLibraryProvider);
   final themes = ref.watch(themeLibraryProvider);
-  final loadCompanion = ref.watch(companionFloatStoreProvider);
+  final loadCompanion = loadCompanionStore;
   final companion = await loadCompanion();
   if (!ref.mounted) workshopInvalid('workshop_cancelled');
   return LocalWorkshopPackages(pets: pets, companion: companion, themes: themes);

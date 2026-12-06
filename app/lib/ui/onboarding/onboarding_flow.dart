@@ -4,7 +4,6 @@ import 'access_step.dart';
 import 'appearance_step.dart';
 import 'connect_page.dart';
 import 'onboarding_scaffold.dart';
-import 'runtime_setup_page.dart';
 import 'welcome_page.dart';
 
 /// First-run pages. [apiKey] is the "connect DeepSeek" step: account sign-in
@@ -28,8 +27,8 @@ class OnboardingFlow extends StatefulWidget {
   const OnboardingFlow({
     super.key,
     required this.step,
-    required this.onWelcomeDone,
-    required this.onRuntimeDone,
+    this.onWelcomeDone,
+    this.onRuntimeDone,
     required this.onKeyDone,
     this.chooseRuntime = false,
     this.onRemote,
@@ -42,8 +41,8 @@ class OnboardingFlow extends StatefulWidget {
   });
 
   final OnboardingStep step;
-  final VoidCallback onWelcomeDone;
-  final VoidCallback onRuntimeDone;
+  final VoidCallback? onWelcomeDone;
+  final VoidCallback? onRuntimeDone;
   final VoidCallback onKeyDone;
 
   /// The runtime step asks first: this phone or a remote host
@@ -88,22 +87,12 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   Widget build(BuildContext context) {
     final step = widget.step;
     final Widget page = switch (step) {
-      OnboardingStep.welcome => WelcomePage(onStart: widget.onWelcomeDone),
-      OnboardingStep.runtime => RuntimeSetupPage(
-        onDone: widget.onRuntimeDone,
-        choose: widget.chooseRuntime,
-        onRemote: widget.onRemote,
-        onLocal: widget.onLocal,
-        onTavern: widget.onTavern,
-      ),
+      OnboardingStep.welcome => WelcomePage(onStart: widget.onWelcomeDone ?? () {}),
+      OnboardingStep.runtime => ConnectPage(onDone: widget.onRuntimeDone ?? widget.onKeyDone),
       OnboardingStep.appearance => AppearanceStepPage(onDone: widget.onAppearanceDone ?? () {}),
       OnboardingStep.access => AccessStepPage(onDone: widget.onAccessDone ?? () {}),
       OnboardingStep.apiKey => ConnectPage(onDone: widget.onKeyDone),
-      OnboardingStep.finishing => RuntimeSetupPage(
-        onDone: widget.onFinished ?? widget.onRuntimeDone,
-        waiting: true,
-        onRemote: widget.onRemote,
-      ),
+      OnboardingStep.finishing => ConnectPage(onDone: widget.onFinished ?? widget.onRuntimeDone ?? widget.onKeyDone),
     };
     // The step bar counts the questions: where DSH runs, then (on this
     // phone, first run) the look and what DSH Go should do, then the

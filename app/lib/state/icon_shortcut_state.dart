@@ -11,8 +11,6 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../runtime/runtime_state.dart';
-
 /// What asking for a pinned shortcut came to.
 enum PinRequest {
   /// The launcher shows its own confirmation now ([IconShortcutChannel.pinned] once added).
@@ -65,6 +63,4 @@ class IconShortcutChannel {
   Future<bool> openAppSettings() async => await openPermissions?.call() != null;
 }
 
-final iconShortcutChannelProvider = Provider<IconShortcutChannel>(
-  (ref) => IconShortcutChannel(openPermissions: () => ref.read(runtimeBridgeProvider).openVendorSettings('popup')),
-);
+final iconShortcutChannelProvider = Provider<IconShortcutChannel>((ref) => IconShortcutChannel());

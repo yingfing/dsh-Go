@@ -12,9 +12,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'runtime_bridge.dart' show RuntimeBackgroundTask;
-import 'runtime_state.dart';
-
 import '../state/chat_state.dart';
 import '../state/hosts_state.dart';
 import '../state/notify_state.dart' show appForegroundProvider, launchNoticeShownProvider;
@@ -59,10 +56,6 @@ class BackgroundPauseController extends Notifier<bool> {
   DateTime? _since;
   bool _wasRunning = false;
 
-  /// Whether the long-running task started while away, and whether it then ended
-  /// with the app still away, which leaves the turn to the short grant at best.
-  bool _taskHeld = false;
-  bool _taskLost = false;
   Timer? _timer;
 
   @override
@@ -72,7 +65,6 @@ class BackgroundPauseController extends Notifier<bool> {
     ref.listen(activeHostProvider, (_, host) {
       if (!host.isLocal) dismiss();
     });
-    ref.listen(localRuntimeProvider.select((runtime) => runtime.status.backgroundTask), (_, task) => _onTask(task));
     ref.onDispose(() => _timer?.cancel());
     return false;
   }
@@ -83,21 +75,11 @@ class BackgroundPauseController extends Notifier<bool> {
     return sessionId != null && ref.exists(chatProvider(sessionId)) && ref.read(chatProvider(sessionId)).running;
   }
 
-  void _onTask(RuntimeBackgroundTask? task) {
-    if (_since == null) return;
-    if (task?.longRunning == true) {
-      _taskHeld = true;
-    } else if (_taskHeld && task?.foreground != true) {
-      _taskLost = true;
-    }
-  }
-
   void _onScreen(bool foreground) {
     if (!foreground) {
       dismiss();
       _since = now();
       _wasRunning = _turnRunning;
-      _taskHeld = _taskLost = false;
       return;
     }
     final since = _since;
@@ -108,8 +90,6 @@ class BackgroundPauseController extends Notifier<bool> {
       local: ref.read(activeHostProvider).isLocal,
       wasRunning: _wasRunning,
       running: _turnRunning,
-      keptRunning: _taskHeld && !_taskLost,
-      continued: ref.read(localRuntimeProvider).status.continuedRun,
     );
     if (!due) return;
     ref.read(launchNoticeShownProvider.notifier).set(true);

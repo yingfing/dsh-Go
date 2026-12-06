@@ -10,7 +10,6 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../runtime/local_paths.dart';
 import 'share_models.dart';
 
 /// The app-managed global AGENTS.md starts with this (GuestSetup.kt); such a
@@ -48,10 +47,11 @@ class GuestFs {
   /// DSH home's (app-managed) one.
   static const importedAgentsMd = '$agentsHome/AGENTS.md';
 
-  /// The on-device rootfs; null when the runtime isn't installed.
+  /// The on-device rootfs; null when it isn't there. The on-device engine is
+  /// removed, so this is always null in the app (tests override it).
   static Future<GuestFs?> local() async {
     try {
-      final dir = Directory(LocalPaths.root ?? '${(await getApplicationSupportDirectory()).path}/runtime/rootfs');
+      final dir = Directory('${(await getApplicationSupportDirectory()).path}/runtime/rootfs');
       return dir.existsSync() ? GuestFs(dir) : null;
     } catch (_) {
       return null;

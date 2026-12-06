@@ -1,5 +1,5 @@
 import 'package:dsh_app/l10n/l10n.dart';
-import 'package:dsh_app/ui/safe_mode/recovery_actions.dart';
+import 'package:dsh_app/ui/common/recovery_actions.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';

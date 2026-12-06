@@ -15,9 +15,7 @@ import '../../state/voice_model_state.dart';
 import '../../state/voice_settings.dart';
 import '../../state/voice_state.dart';
 import '../common/app_dialog.dart';
-import '../companion/companion_voice_page.dart';
 import '../providers/provider_widgets.dart';
-import '../speech/call/call_backdrop.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -147,9 +145,6 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
               tinted: false,
               spot: SettingsIndex.entry(SettingsPageId.voiceReading),
               value: Text(speechVoiceLabel(l10n, ref.watch(speechVoiceSettingsProvider))),
-              onTap: () =>
-                  Navigator.of(context)
-                      .push(MaterialPageRoute<void>(builder: (_) => const CompanionVoicePage(shared: true))),
             ),
           ],
         ),
@@ -207,16 +202,6 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
           title: l10n.speechCallSection,
           footer: Text(l10n.speechCallFooter),
           children: [
-            SettingsTile(
-              key: const ValueKey('speech-call-backdrop'),
-              title: l10n.speechBackdropTitle,
-              value: Text(switch (call.backdrop) {
-                CallBackdrop.sea => l10n.speechBackdropSea,
-                CallBackdrop.image => l10n.speechBackdropImage,
-                CallBackdrop.companion => l10n.speechBackdropCompanion,
-              }),
-              onTap: () => unawaited(showCallBackdropSheet(context)),
-            ),
             SettingsSwitchTile(
               key: const ValueKey('speech-call-barge-in'),
               title: l10n.speechCallBargeIn,
@@ -228,7 +213,7 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
               key: const ValueKey('speech-call-pause'),
               title: l10n.speechCallPause,
               subtitle: l10n.speechCallPauseHint,
-              segments: callPauseSegments(l10n),
+              segments: [PillSegment(CallPause.quick, l10n.speechCallPauseQuick), PillSegment(CallPause.normal, l10n.speechCallPauseNormal), PillSegment(CallPause.patient, l10n.speechCallPausePatient)],
               selected: call.pause,
               onChanged: (pause) => unawaited(calls.edit((saved) => saved.copyWith(pause: pause))),
             ),

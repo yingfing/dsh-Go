@@ -10,7 +10,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/l10n.dart';
-import '../runtime/local_paths.dart';
 import 'chat_state.dart';
 import 'connection_state.dart';
 import 'settings_state.dart';
@@ -631,7 +630,8 @@ class PhoneOutputsController extends Notifier<List<PhoneOutput>> {
   List<PhoneOutput> build() {
     final local = ref.watch(activeConnectionProvider.select((c) => c.value?.isLocal ?? false));
     final storage = ref.watch(settingsProvider.select((s) => s.phoneStorage));
-    _enabled = local && (storage || LocalPaths.noGuest);
+    // The on-device engine is gone; the phone-outputs window stays empty.
+    _enabled = false;
     if (_enabled) unawaited(refresh());
     return const [];
   }

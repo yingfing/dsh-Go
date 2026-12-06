@@ -19,9 +19,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../l10n/l10n.dart';
-import '../runtime/local_footprint.dart';
-import '../runtime/runtime_bridge.dart';
-import '../runtime/runtime_state.dart';
 import 'account_api.dart';
 import 'connection_state.dart';
 import 'read_list_epoch.dart';
@@ -34,13 +31,8 @@ export 'account_api.dart';
 ///
 /// Only the local engine qualifies: the browser on this phone must reach the
 /// Host's `/oauth/callback`, and a remote Host's loopback is not reachable.
-final accountApiProvider = Provider<AccountApi?>((ref) {
-  final conn = ref.watch(localConnectionProvider).value;
-  if (conn == null || !conn.isLocal) return null;
-  final origin = loopbackCallbackOrigin(ref.read(localRuntimeProvider).status.baseUrl);
-  if (origin == null) return null;
-  return DshAccountApi(conn.client, callbackOrigin: origin);
-});
+/// The on-device engine is removed, so this stays empty.
+final accountApiProvider = Provider<AccountApi?>((ref) => null);
 
 /// Opens Platform pages (authorization, top-up) outside the app's WebView.
 abstract interface class AccountBrowser {
@@ -73,15 +65,10 @@ class SystemAccountBrowser implements AccountBrowser {
 
 final accountBrowserProvider = Provider<AccountBrowser>((ref) => const SystemAccountBrowser());
 
-/// Starts the local engine when it is installed but stopped (onboarding can
-/// reach the sign-in step on a relaunch before anything started it).
+/// No local engine to start (it is removed); kept as a no-op so onboarding's
+/// sign-in step still works on a relaunch.
 final accountEngineStarterProvider = Provider<Future<void> Function()>((ref) {
-  return () async {
-    final phase = ref.read(localRuntimeProvider).status.phase;
-    if (phase == RuntimePhase.installed || phase == RuntimePhase.error) {
-      await ref.read(localRuntimeProvider.notifier).start();
-    }
-  };
+  return () async {};
 });
 
 // ── State ────────────────────────────────────────────────────────────────────
@@ -612,12 +599,7 @@ class AccountController extends Notifier<AccountState> {
   // ── Sign-in ──
 
   Future<void> _start(_Run run) async {
-    // Nothing to wait 90 s for: say so at once. (The runtime's state lives
-    // as long as the app; without it there is no report to go by.)
-    if (ref.exists(localRuntimeProvider) && ref.read(localRuntimeProvider).status.runtimeMissing) {
-      _fail(run, const SignInFailure(SignInFailureKind.noRuntime));
-      return;
-    }
+    // Nothing to wait 90 s for: say so at once.
     try {
       await ref.read(accountEngineStarterProvider)();
     } catch (_) {

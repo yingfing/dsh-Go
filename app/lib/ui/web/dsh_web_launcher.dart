@@ -13,7 +13,7 @@ import '../../state/remote_web_state.dart';
 import '../../state/settings_state.dart';
 import '../../state/ui_mode_state.dart';
 import '../remote/remote_web/remote_web_page.dart';
-import 'local_web_screen.dart';
+import '../remote/remote_screen.dart';
 import 'web_target.dart';
 import 'web_view_page.dart';
 
@@ -22,7 +22,10 @@ sealed class DshWebAccess {
   const DshWebAccess();
 }
 
-/// 本机: the on-device engine's `dsh web` ([LocalWebScreen] handles a
+/// The local engine's web URI helper, kept for callers that hold a URL/token.
+Uri localWebUri(String baseUrl, String token) =>
+    Uri.parse(baseUrl).replace(path: '/', queryParameters: {'token': token});
+
 /// stopped engine itself).
 final class LocalDshWeb extends DshWebAccess {
   const LocalDshWeb();
@@ -122,7 +125,7 @@ void openDshWeb(BuildContext context, WidgetRef ref, {DshWebTarget target = cons
   final Widget page;
   switch (ref.read(dshWebAccessProvider)) {
     case LocalDshWeb():
-      page = LocalWebScreen(target: target);
+      page = const RemoteScreen();
     case SshDshWeb(:final url, :final hostName):
       page = WebViewPage(
         url: url,

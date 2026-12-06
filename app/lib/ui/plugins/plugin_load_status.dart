@@ -7,7 +7,7 @@ import '../../state/engine_settings_state.dart';
 import '../../state/hosts_state.dart';
 import '../../state/plugin_load_status.dart';
 import '../common/list_page_row.dart';
-import '../onboarding/runtime_setup_page.dart' show showRuntimeLogSheet;
+import '../onboarding/runtime_log_sheet.dart' show showRuntimeLogSheet;
 import '../theme/app_icons.dart';
 import 'plugin_widgets.dart' show PluginLogBox;
 

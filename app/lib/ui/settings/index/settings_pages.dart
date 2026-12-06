@@ -5,15 +5,14 @@
 import 'package:flutter/material.dart';
 
 import '../../account/account_page.dart';
-import '../../engine/engine_screen.dart';
 import '../../engine_settings/engine_settings_hub.dart';
+import '../../features/permission_page.dart';
 import '../../engine_settings/runtime_settings_pages.dart';
 import '../../engine_settings/subagent_settings_page.dart';
 import '../../engine_settings/web_search_page.dart';
 import '../../features/agent_presets_page.dart';
 import '../../features/all_features_page.dart';
 import '../../features/permission_page.dart';
-import '../../pets/pet_settings_page.dart';
 import '../../phone/always_allow_page.dart';
 import '../../phone/android_shell_page.dart';
 import '../../phone/app_rules_page.dart';
@@ -26,7 +25,6 @@ import '../../plugins/plugin_inventory_page.dart';
 import '../../plugins/plugins_screen.dart';
 import '../../providers/providers_page.dart';
 import '../../remote/remote_screen.dart';
-import '../../share_hosted/hosted_links_page.dart';
 import '../about_page.dart';
 import '../appearance/appearance_page.dart';
 import '../background_guide_page.dart';
@@ -37,11 +35,9 @@ import '../notification_settings.dart';
 import '../performance_page.dart';
 import '../personalization_page.dart';
 import '../privacy_page.dart';
-import '../linux_environment_page.dart';
 import '../reply_prefs_page.dart';
 import '../settings_screen.dart';
 import '../system_access_page.dart';
-import '../../companion/companion_voice_page.dart';
 import '../voice_settings_page.dart';
 import 'spot_anchor.dart';
 import 'spots.dart';
@@ -53,13 +49,13 @@ export 'spots.dart';
 Widget settingsPage(SettingsPageId id, {String? sessionId}) => switch (id) {
   SettingsPageId.hub => const SettingsScreen(),
   SettingsPageId.appearance => const AppearancePage(),
-  SettingsPageId.pets => const PetSettingsPage(),
+  SettingsPageId.pets => const SettingsScreen(),
   SettingsPageId.performance => const PerformancePage(),
   SettingsPageId.voice => const VoiceSettingsPage(),
-  SettingsPageId.voiceReading => const CompanionVoicePage(shared: true),
+  SettingsPageId.voiceReading => const VoiceSettingsPage(),
   SettingsPageId.notifications => const NotificationSettingsPage(),
   SettingsPageId.replyPrefs => const ReplyPrefsPage(),
-  SettingsPageId.sharedLinks => const HostedLinksPage(),
+  SettingsPageId.sharedLinks => const SettingsScreen(),
   SettingsPageId.phone => const PhoneControlScreen(),
   SettingsPageId.phoneAppRules => const PhoneAppRulesPage(),
   SettingsPageId.phoneAlwaysAllow => const PhoneAlwaysAllowPage(),
@@ -68,8 +64,8 @@ Widget settingsPage(SettingsPageId id, {String? sessionId}) => switch (id) {
   SettingsPageId.phoneSkills => const PhoneSkillsPage(),
   SettingsPageId.phoneUnlocks => const PhoneUnlockPage(),
   SettingsPageId.systemActions => const SystemActionsPage(),
-  SettingsPageId.linuxEnvironment => const LinuxEnvironmentPage(),
-  SettingsPageId.engine => const EngineScreen(),
+  SettingsPageId.linuxEnvironment => const SettingsScreen(),
+  SettingsPageId.engine => const SettingsScreen(),
   SettingsPageId.background => const BackgroundGuidePage(),
   SettingsPageId.systemAccess => const SystemAccessPage(),
   SettingsPageId.diagnostics => const DiagnosticsPage(),

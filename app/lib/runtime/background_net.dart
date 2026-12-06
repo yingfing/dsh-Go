@@ -16,8 +16,14 @@ import '../state/chat_state.dart';
 import '../state/connection_state.dart';
 import '../state/notify_state.dart' show launchNoticeShownProvider;
 import '../state/sessions_state.dart';
-import 'runtime_bridge.dart';
-import 'runtime_state.dart';
+
+/// The phone maker and the app's name in system settings (as the native side
+/// used to report them); null without the native side.
+class BackgroundSettingsInfo {
+  const BackgroundSettingsInfo({this.vendor, this.label});
+  final String? vendor;
+  final String? label;
+}
 
 /// Why the line shows.
 enum BackgroundNetReason {
@@ -97,13 +103,9 @@ class BackgroundNetController extends Notifier<BackgroundNetReason?> {
   final Set<String> _running = {};
   StreamSubscription<HostEvent>? _events;
 
-  RuntimeBridge get _bridge => ref.read(runtimeBridgeProvider);
-
   @override
   BackgroundNetReason? build() {
     _loading ??= _load();
-    // Turn ends on the on-device engine: when to introduce 后台保活.
-    ref.listen(localHostEventsProvider, (_, next) => _follow(next), fireImmediately: true);
     ref.onDispose(() => unawaited(_events?.cancel()));
     return null;
   }
@@ -159,24 +161,18 @@ class BackgroundNetController extends Notifier<BackgroundNetReason?> {
   }
 
   Future<bool?> _exempt() async {
-    final exempt = await _bridge.batteryExempt();
-    if (exempt == true && _shown.values.any((n) => n > 0)) {
-      // Let run in the background: a later revoke may bring the line back.
-      _shown.updateAll((_, _) => 0);
-      unawaited(_save());
-    }
-    return exempt;
+    // The battery-exemption channel went away with the on-device engine's
+    // native side; without an answer nothing is ever said here.
+    return null;
   }
 
   Future<void> _onReturn(DateTime since) async {
     await _loading;
     final now = DateTime.now();
-    final status = ref.read(localRuntimeProvider).status;
     final reason = BackgroundNetPolicy.onReturn(
       since: since,
       exempt: await _exempt(),
       shown: _shown,
-      blockedAt: status.networkBlockedAt,
       transportFailed: () => _transportFailed(since, now),
     );
     if (reason == null || !ref.mounted || !_visible) return;
@@ -219,15 +215,8 @@ class BackgroundNetController extends Notifier<BackgroundNetReason?> {
   void dismiss() => state = null;
 }
 
-/// The on-device engine's `$events` (turn ends for the intro); null while it is not connected.
-final localHostEventsProvider = Provider<Stream<HostEvent>?>(
-  (ref) => ref.watch(localConnectionProvider.select((c) => c.value?.client))?.hostEvents,
-);
-
 /// The phone maker and the app's name in system settings; null without the native side.
-final backgroundSettingsProvider = FutureProvider<BackgroundSettingsInfo?>(
-  (ref) => ref.watch(runtimeBridgeProvider).backgroundSettings(),
-);
+final backgroundSettingsProvider = FutureProvider<BackgroundSettingsInfo?>((ref) => null);
 
 final backgroundNetProvider = NotifierProvider<BackgroundNetController, BackgroundNetReason?>(
   BackgroundNetController.new,

@@ -11,11 +11,8 @@ import '../notify/answer_native_request.dart';
 import '../notify/notify_channel.dart';
 import '../phone/phone_channel.dart';
 import '../phone/phone_approval.dart';
-import '../companion/companion_state.dart';
-import '../pets/pet_signals.dart' show petHearAlert, petOnScreenProvider, petEventBusProvider;
 import 'app_info.dart';
 import 'android_features.dart';
-import 'bots_state.dart';
 import 'chat_state.dart';
 import 'connection_state.dart';
 import 'hosts_state.dart';
@@ -516,12 +513,9 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
   void _attach(HostRef host, HostConnection? connection) {
     final current = _trackers[host];
     if (current != null && identical(current.$1, connection)) return;
-    if (current != null &&
-        connection != null &&
-        identical(current.$1.client, connection.client) &&
-        current.$2.updateCompanionConnection(previous: current.$1, next: connection)) {
-      // A name/cwd refresh wraps the same live client. Keep its pending scopes,
-      // phone card and alert history; future metadata uses the new wrapper.
+    // A name/cwd refresh wraps the same live client. Keep its pending scopes,
+    // phone card and alert history.
+    if (current != null && connection != null && identical(current.$1.client, connection.client)) {
       _trackers[host] = (connection, current.$2);
       return;
     }
@@ -557,11 +551,6 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
       onRequestEpochChanged: (host) {
         if (attached()) _cancelPhonePrompt(host: host);
       },
-      companionConnection: connection,
-      isCompanionAttached: attached,
-      onCompanionSignal: (delivery) {
-        if (attached()) scope.read(petEventBusProvider).companionSignal(delivery);
-      },
       skipApproval: (sessionId) =>
           attached() && scope.exists(chatProvider(sessionId)) && scope.read(chatProvider(sessionId)).autoApprove,
       announceDelay: timing.announce,
@@ -576,7 +565,7 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
       _offerPhonePrompt(alert);
       return;
     }
-    if (_offerPhonePrompt(alert) || ref.read(dsBotSessionFilterProvider)(alert.host, alert.sessionId)) return;
+    if (_offerPhonePrompt(alert)) return;
     // HostReady invalidates old action tokens even when the same event is redelivered.
     // Refresh only a system notification; do not replay banners or pet activity.
     if (deliveryFor(
@@ -584,7 +573,6 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
           prefs: ref.read(notifyPrefsProvider),
           foreground: ref.read(appForegroundProvider),
           viewed: ref.read(viewedChatProvider),
-          petOnScreen: ref.read(petOnScreenProvider),
         ) ==
         AlertDelivery.system) {
       unawaited(_channel.show(postFor(alert)));
@@ -650,8 +638,7 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
         !alert.kind.attention ||
         alert.eventId == null ||
         ref.read(appForegroundProvider) ||
-        _phonePrompt != null ||
-        ref.read(dsBotSessionFilterProvider)(alert.host, alert.sessionId)) {
+        _phonePrompt != null) {
       return false;
     }
     final attached = _trackers[alert.host];
@@ -784,12 +771,6 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
   }
 
   void _deliver(ChatAlert alert) {
-    // DS Bot's own conversations: it sends its own notifications.
-    if (ref.read(dsBotSessionFilterProvider)(alert.host, alert.sessionId)) return;
-    // The companion's reply is on her page; it isn't a finished task. A request
-    // that really waits on the person (an older host's preset has tools) still
-    // goes through.
-    if (!alert.kind.attention && ref.read(companionSessionFilterProvider)(alert.host, alert.sessionId)) return;
     final prefs = ref.read(notifyPrefsProvider);
     final foreground = ref.read(appForegroundProvider);
     final delivery = deliveryFor(
@@ -797,11 +778,7 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
       prefs: prefs,
       foreground: foreground,
       viewed: ref.read(viewedChatProvider),
-      petOnScreen: ref.read(petOnScreenProvider),
     );
-    // The pet hears every alert (it moves for the one on screen too); it
-    // speaks up for those that would have reached the person.
-    petHearAlert(ref, alert, bubble: delivery == AlertDelivery.pet || delivery == AlertDelivery.system);
     switch (delivery) {
       case AlertDelivery.none:
         return;

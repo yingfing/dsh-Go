@@ -34,7 +34,6 @@ import '../files/file_glyph.dart';
 import '../files/table_view.dart';
 import '../files/workspace_browser.dart' show WorkspaceCardSliver, WorkspaceSearchField;
 import '../session/workspace_files.dart' show formatBytes;
-import '../share/share_entry.dart' show shareArtifact;
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -201,7 +200,7 @@ Future<void> runArtifactAction(
       case ArtifactAction.openWith:
         await files.open(sessionId, target, chooser: true);
       case ArtifactAction.share:
-        if (context.mounted) await shareArtifact(context, sessionId: sessionId, artifact: target);
+        break;
       case ArtifactAction.save:
         final where = await files.saveToDownloads(sessionId, target);
         messenger?.showBriefNotice(

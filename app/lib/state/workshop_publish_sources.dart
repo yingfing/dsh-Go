@@ -5,7 +5,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../companion/companion_float.dart' show companionFloatStoreProvider;
+import '../companion/companion_float.dart' show loadCompanionStore;
 import '../companion/companion_pack.dart';
 import '../pets/pet_library.dart';
 import '../themes/theme_library.dart';
@@ -64,7 +64,7 @@ class WorkshopPublishSources {
 final workshopSourcesLoaderProvider = Provider<Future<WorkshopPublishSources> Function()>((ref) {
   final pets = ref.watch(petLibraryProvider);
   final themes = ref.watch(themeLibraryProvider);
-  final companion = ref.watch(companionFloatStoreProvider);
+  final companion = loadCompanionStore;
   return () async {
     final values = <WorkshopPublishSource>[], issues = <String, WorkshopException>{};
     try {
@@ -174,7 +174,7 @@ class WorkshopPreparedDraft {
 typedef WorkshopFileStager = Future<WorkshopPublishSource> Function(File zip);
 
 final workshopFileStagerProvider = Provider<WorkshopFileStager>((ref) {
-  final companion = ref.watch(companionFloatStoreProvider);
+  final companion = loadCompanionStore;
   return (zip) async {
     final root = await (await getTemporaryDirectory()).createTemp('workshop-file-');
     try {
@@ -253,7 +253,7 @@ final workshopPrepareDraftProvider = Provider<WorkshopPrepareDraft>((ref) {
   unawaited(repository.then<void>((_) {}, onError: (Object error, StackTrace stack) {}));
   final pets = ref.watch(petLibraryProvider);
   final themes = ref.watch(themeLibraryProvider);
-  final companion = ref.watch(companionFloatStoreProvider);
+  final companion = loadCompanionStore;
   final directory = ref.watch(workshopDirectoryProvider);
   return (source, publication) async {
     Directory? owned;

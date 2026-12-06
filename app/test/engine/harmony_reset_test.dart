@@ -14,7 +14,6 @@ import 'package:dsh_app/ui/engine/engine_screen.dart';
 import 'package:dsh_app/ui/engine/engine_status.dart';
 import 'package:dsh_app/ui/engine/reset_outcome.dart';
 import 'package:dsh_app/ui/features/feature_catalog.dart';
-import 'package:dsh_app/ui/safe_mode/engine_failure_card.dart';
 import 'package:dsh_app/ui/settings/index/spots.dart';
 import 'package:dsh_app/ui/settings/search/settings_search.dart';
 import 'package:flutter/material.dart';
@@ -118,38 +117,6 @@ void main() {
       expect(RuntimeFailure.fromMap({'kind': 'killed', 'at': 1})!.causeUnknown, isFalse);
     });
 
-    test('HarmonyOS doesn\'t name the system, the battery or Android', () {
-      final model = FailureCardModel.of(unclean, lkgUseful: false);
-      expect(model.title, _zh.harmonyFailureUnclean);
-      expect(model.body, _zh.harmonyFailureUncleanHint);
-      expect(failureOneLiner(unclean), _zh.harmonyEngineUnclean);
-      final status = RuntimeStatus(phase: RuntimePhase.error, failure: unclean);
-      expect(EngineStatusView.of(LocalRuntimeState(loaded: true, status: status)).label, _zh.harmonyEngineUnclean);
-      expect(_en.harmonyEngineUnclean, isNot(contains('Android')));
-      expect('${_zh.harmonyFailureUnclean}${_zh.harmonyFailureUncleanHint}', isNot(contains('省电')));
-    });
-
-    test('Android\'s words stay Android\'s', () {
-      final model = FailureCardModel.of(androidKill, lkgUseful: false);
-      expect(model.title, _zh.phoneFailureKilled);
-      expect(model.body, _zh.phoneFailureKilledHint);
-      final status = RuntimeStatus(phase: RuntimePhase.error, failure: androidKill);
-      expect(EngineStatusView.of(LocalRuntimeState(loaded: true, status: status)).label, _zh.phoneEngineKilled);
-      expect(failureOneLiner(androidKill), _zh.stateSafeKilled);
-    });
-
-    for (final (strikes, held) in [(1, false), (2, true)]) {
-      testWidgets('$strikes in a row: the held line ${held ? 'shows' : 'doesn\'t'}', (tester) async {
-        await _pump(
-          tester,
-          const Scaffold(body: EngineFailureCard()),
-          _Bridge(),
-          status: RuntimeStatus(phase: RuntimePhase.error, failure: unclean, strikes: strikes, autoSafe: false),
-        );
-        expect(find.text(_zh.harmonyFailureUnclean), findsOneWidget);
-        expect(find.text(_zh.harmonyFailureHeld), held ? findsOneWidget : findsNothing);
-        expect(find.text(_zh.commonRetry), findsOneWidget);
-      });
     }
   });
 
