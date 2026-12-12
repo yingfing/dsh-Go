@@ -295,16 +295,17 @@ class HostsViewModel : ViewModel() {
     fun connect(h: StoredHost) {
         busy.value = true
         status.value = null
-        viewModelScope.launch(io.github.yingfing.dshgo.AppGraph.appScope.let { kotlinx.coroutines.Dispatchers.IO }) {
-            EnginePool.engine.value?.close()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val old = EnginePool.engine.value
             val engine = try {
                 openEngine(h)
             } catch (e: Exception) {
+                // 旧连接保留：新连接失败不影响现有会话
                 status.value = "连接失败：${e.message ?: e.javaClass.simpleName}"
-                EnginePool.engine.value = null
                 busy.value = false
                 return@launch
             }
+            old?.close()
             EnginePool.engine.value = engine
             adding.value = false
             status.value = "已连接"
@@ -317,17 +318,23 @@ class HostsViewModel : ViewModel() {
         busy.value = true
         status.value = "连接中…"
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            EnginePool.engine.value?.close()
+            val old = EnginePool.engine.value
             val engine = try {
                 openEngine(stored)
             } catch (e: Exception) {
                 status.value = "连接失败：${e.message ?: e.javaClass.simpleName}"
-                EnginePool.engine.value = null
                 busy.value = false
                 return@launch   // 连不上就不保存
             }
+            old?.close()
             EnginePool.engine.value = engine
             saveDedupe(stored)   // 连上了 → 常驻保存（同地址去重更新）
+            // 新主机首连的 TOFU 指纹落库
+            pendingFingerprint?.takeIf { it.first == stored.id }?.let { (_, fp) ->
+                hosts.value = hosts.value.map { if (sameTarget(it, stored) && it.sshFingerprint.isBlank()) it.copy(sshFingerprint = fp) else it }
+                store.save(hosts.value)
+            }
+            pendingFingerprint = null
             adding.value = false
             status.value = "已连接"
             busy.value = false
@@ -362,9 +369,7 @@ class HostsViewModel : ViewModel() {
                         pinnedFingerprint = candidate.sshFingerprint.ifBlank { null },
                     )
                     if (candidate.sshFingerprint.isBlank()) {
-                        val pinned = candidate.copy(sshFingerprint = ssh.fingerprint)
-                        hosts.value = hosts.value.map { if (it.id == pinned.id) pinned else it }
-                        store.save(hosts.value)
+                        pinFingerprint(candidate, ssh.fingerprint)
                     }
                     status.value = "探测/拉起 dsh web…"
                     val endpoint = io.github.yingfing.dshgo.data.RemoteBootstrap.ensureRunning(
@@ -397,6 +402,22 @@ class HostsViewModel : ViewModel() {
             }
         }
     }
+
+    /** 首连 TOFU 固定指纹：已入库主机按同目标匹配更新并立即落盘；新主机记到待落库指纹。 */
+    private fun pinFingerprint(target: StoredHost, fingerprint: String) {
+        val exists = hosts.value.any { sameTarget(it, target) }
+        if (exists) {
+            hosts.value = hosts.value.map {
+                if (sameTarget(it, target)) it.copy(sshFingerprint = fingerprint) else it
+            }
+            store.save(hosts.value)
+        } else {
+            pendingFingerprint = target.id to fingerprint
+        }
+    }
+
+    /** 新主机首连成功后的 TOFU 指纹（saveDedupe 落库时补上）。 */
+    private var pendingFingerprint: Pair<String, String>? = null
 
     /** 保存并去重：同一地址（直连同 baseUrl / SSH 同主机+端口+用户）只保留一条，字段以新值为准。 */
     private fun saveDedupe(stored: StoredHost) {
@@ -438,11 +459,9 @@ class HostsViewModel : ViewModel() {
                 password = h.sshPassword, privateKeyPem = h.sshPrivateKeyPem,
                 pinnedFingerprint = h.sshFingerprint.ifBlank { null },
             )
-            // 首连固定指纹
+            // 首连固定指纹（按同目标匹配，覆盖已入库主机；新主机由 addAndConnect 落库）
             if (h.sshFingerprint.isBlank()) {
-                val pinned = h.copy(sshFingerprint = ssh.fingerprint)
-                hosts.value = hosts.value.map { if (it.id == pinned.id) pinned else it }
-                store.save(hosts.value)
+                pinFingerprint(h, ssh.fingerprint)
             }
             val endpoint = io.github.yingfing.dshgo.data.RemoteBootstrap.ensureRunning(
                 ssh, h.launchCommand, h.startTimeoutSeconds,

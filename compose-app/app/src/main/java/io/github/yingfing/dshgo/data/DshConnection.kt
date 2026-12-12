@@ -76,20 +76,27 @@ class DshConnection(
     fun login(): DshCredentials {
         val base = host.baseUrl.trimEnd('/')
         val authority = authority()
-        val req = if (host.pastedCookie.isNotBlank()) {
-            // 直接使用粘贴的 cookie（形如 name=value 或完整 cookie 串）
+        // 登录请求禁止跟随重定向：Set-Cookie 签发在 303 响应上，
+        // 跟随后的最终响应没有 cookie（会导致误报 401）。
+        val noRedirect = http.newBuilder().followRedirects(false).build()
+        if (host.pastedCookie.isNotBlank()) {
+            // 直接使用粘贴的 cookie（形如 name=value 或完整 cookie 串）作为凭据，
+            // 并发探活请求验证有效性（服务器不会再为它签发 Set-Cookie）。
             val pair = host.pastedCookie.trim().trim('"')
             val name = pair.substringBefore('=').trim()
             val value = pair.substringAfter('=', missingDelimiterValue = "").trim()
             if (name.isBlank() || value.isBlank()) throw DshAuthException("粘贴的 cookie 格式无效")
-            Request.Builder().url("$base/").header("Host", authority).build()
-        } else {
-            if (host.launchToken.isBlank()) throw DshAuthException("缺少 launch token 或 cookie")
-            Request.Builder().url("$base/?token=${host.launchToken.trim()}").header("Host", authority).build()
+            credentials = DshCredentials(name, value, authority)
+            val probe = Request.Builder().url("$base/").header("Host", authority)
+                .header("Cookie", credentials!!.header()).build()
+            noRedirect.newCall(probe).execute().use { resp ->
+                if (resp.code == 401 || resp.code == 403)
+                    throw DshAuthException("粘贴的 cookie 已失效（HTTP ${resp.code}）")
+            }
+            return credentials!!
         }
-        // 登录请求禁止跟随重定向：Set-Cookie 签发在 303 响应上，
-        // 跟随后的最终响应没有 cookie（会导致误报 401）。
-        val noRedirect = http.newBuilder().followRedirects(false).build()
+        if (host.launchToken.isBlank()) throw DshAuthException("缺少 launch token 或 cookie")
+        val req = Request.Builder().url("$base/?token=${host.launchToken.trim()}").header("Host", authority).build()
         noRedirect.newCall(req).execute().use { resp ->
             if (!(resp.isSuccessful || resp.code in 300..399))
                 throw DshAuthException("登录失败：HTTP ${resp.code}")

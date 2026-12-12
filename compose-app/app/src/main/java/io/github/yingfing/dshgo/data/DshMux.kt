@@ -8,6 +8,9 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -43,12 +46,16 @@ class DshMux(private val connection: DshConnection) {
 
     fun isReady(): Boolean = generation.get() > 0
 
-    private val streams = HashMap<String, (Frame) -> Unit>()
+    // OkHttp 回调线程与 UI 协程并发访问，须用并发安全集合
+    private val streams = ConcurrentHashMap<String, (Frame) -> Unit>()
     private var eventsId: String = ""
-    private var pendingOpen = mutableListOf<Pair<String, Pair<String, JSONObject>>>() // (streamId, endpoint..args)
+    private val pendingOpen = CopyOnWriteArrayList<Pair<String, Pair<String, JSONObject>>>() // (streamId, endpoint..args)
+    private val closedByUser = AtomicBoolean(false)
+    private val reconnectAttempts = AtomicInteger(0)
 
     /** 连接并等待 ready。 */
     fun connect() {
+        closedByUser.set(false)
         socket = connection.openMuxSocket(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
                 eventsId = UUID.randomUUID().toString()
@@ -56,13 +63,20 @@ class DshMux(private val connection: DshConnection) {
                     .put("endpoint", "\$events").put("payload", JSONObject().put("args", JSONObject())))
             }
             override fun onMessage(webSocket: WebSocket, text: String) = onFrame(JSONObject(text))
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
-                generation.set(0)
-            }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                generation.set(0)
-            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) = handleDown()
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = handleDown()
         })
+    }
+
+    /** 断线处理：用户主动关闭不重连；否则退避重连（3s、6s…最多 5 次），ready 后 ChatScreen 自动重新 follow。 */
+    private fun handleDown() {
+        generation.set(0)
+        if (closedByUser.get()) return
+        if (reconnectAttempts.getAndIncrement() >= 5) return
+        Thread {
+            try { Thread.sleep(3000L * reconnectAttempts.get()) } catch (_: InterruptedException) { return@Thread }
+            if (!closedByUser.get() && generation.get() == 0) runCatching { connect() }
+        }.apply { isDaemon = true }.start()
     }
 
     /** 阻塞等待 $events ready（握手成功）。超时返回 false——调用方据此快速报错而非干挂。 */
@@ -84,8 +98,10 @@ class DshMux(private val connection: DshConnection) {
                 val value = frame.optJSONObject("value") ?: return
                 if (value.optString("type") == "ready") {
                     generation.incrementAndGet()
+                    reconnectAttempts.set(0)   // 握手成功，重连计数清零
                     // 重放本代还没发出的 open 帧
-                    val pending = pendingOpen.toList(); pendingOpen.clear()
+                    val pending = pendingOpen.toList()
+                    pendingOpen.removeAll(pending.toSet())
                     pending.forEach { (sid, pair) ->
                         send(JSONObject().put("type", "open").put("streamId", sid)
                             .put("endpoint", pair.first).put("payload", pair.second))
@@ -137,6 +153,7 @@ class DshMux(private val connection: DshConnection) {
     }
 
     fun close() {
+        closedByUser.set(true)
         socket?.close(1000, "bye")
         socket = null
         streams.clear()
