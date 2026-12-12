@@ -87,8 +87,12 @@ class DshConnection(
             if (host.launchToken.isBlank()) throw DshAuthException("缺少 launch token 或 cookie")
             Request.Builder().url("$base/?token=${host.launchToken.trim()}").header("Host", authority).build()
         }
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw DshAuthException("登录失败：HTTP ${resp.code}")
+        // 登录请求禁止跟随重定向：Set-Cookie 签发在 303 响应上，
+        // 跟随后的最终响应没有 cookie（会导致误报 401）。
+        val noRedirect = http.newBuilder().followRedirects(false).build()
+        noRedirect.newCall(req).execute().use { resp ->
+            if (!(resp.isSuccessful || resp.code in 300..399))
+                throw DshAuthException("登录失败：HTTP ${resp.code}")
             val cookies = resp.headers("Set-Cookie")
             val target = cookies.firstOrNull { it.startsWith(cookieNameFor(authority) + "=") }
                 ?: throw DshAuthException("响应中没有会话 cookie（token 可能过期）")

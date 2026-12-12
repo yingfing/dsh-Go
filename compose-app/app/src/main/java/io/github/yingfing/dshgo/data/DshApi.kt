@@ -116,6 +116,8 @@ class DshApi(
 
     /**
      * follow 一条会话：先到 snapshot（records 是历史事件），之后实时 item。
+     * 帧类型：`snapshot` / `event`（持久事件） / `assistant-stream`（流式增量）。
+     * `activate` 让主机把本会话推给这条流（实测不带 activate 收不到实时事件）。
      * 返回取消句柄。
      */
     fun follow(
@@ -129,6 +131,8 @@ class DshApi(
             "session/follow",
             JSONObject().put("request", JSONObject()
                 .put("address", addressOf(sessionId))
+                .put("activate", true)
+                .put("assistantStream", true)
                 .put("maxMessages", maxMessages)),
         ) { frame ->
             when (frame) {
@@ -139,10 +143,11 @@ class DshApi(
                             onReset()
                             recordsOf(value).forEach(onEntry)
                         }
-                        "item" -> {
+                        "event" -> {
                             val event = value.optJSONObject("event") ?: return@open
                             entryOf(event)?.let(onEntry)
                         }
+                        "assistant-stream" -> { /* 流式增量：MVP 忽略，等持久 assistant/message */ }
                     }
                 }
                 is DshMux.Frame.Error -> onError("${frame.code}: ${frame.message}")

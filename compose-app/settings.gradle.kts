@@ -19,3 +19,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "dsh-go-compose"
 include(":app")
+include(":jvm-probe")

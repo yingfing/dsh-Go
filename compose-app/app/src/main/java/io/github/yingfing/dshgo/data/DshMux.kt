@@ -102,6 +102,7 @@ class DshMux(private val connection: DshConnection) {
     /**
      * 打开一条逻辑流（如 `session/follow`）。回调在 OkHttp 线程上触发，
      * 使用方自行切主线程。返回 streamId 以便 cancel。
+     * 与 Dart 客户端一致：args 会被包进 `{"args": ...}`（$events 用空 args）。
      */
     fun open(endpoint: String, args: JSONObject, onFrame: (Frame) -> Unit): String {
         val streamId = UUID.randomUUID().toString()
