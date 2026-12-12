@@ -12,7 +12,7 @@ open class SshException(message: String, cause: Throwable? = null) : Exception(m
 
 /**
  * SSH 链路（对应 Dart 端 SshHostLink 的传输部分，sshj 实现）：
- *  1. 连接 SSH（密码或私钥认证）
+ *  1. 连接 SSH（密码 / 私钥 / 免密 none 认证）
  *  2. 主机指纹 Trust-on-first-use：首连记录指纹并放行，后续不匹配则拒绝（防中间人）
  *  3. exec 远程脚本（bootstrap 探测/拉起 dsh web）
  *  4. 本地端口转发隧道 → 远端 127.0.0.1:<port>
@@ -68,7 +68,21 @@ class SshTransport(
             kf.init(java.io.StringReader(privateKeyPem))
             client.authPublickey(user, kf)
         } else {
-            throw SshException("缺少认证方式（密码或私钥）")
+            // 免密场景（无密码、无私钥，如 PermitEmptyPasswords 或嵌入式设备）：
+            // 1) 先发协议层 "none" 认证请求，服务器允许空凭据时直接通过；
+            // 2) 不行再退一步试空密码 password 认证（接受任意密码的服务器也能过）。
+            try {
+                client.auth(user, net.schmizz.sshj.userauth.method.AuthNone())
+            } catch (e: net.schmizz.sshj.userauth.UserAuthException) {
+                try {
+                    client.authPassword(user, "")
+                } catch (e2: Exception) {
+                    throw SshException(
+                        "服务器不接受免密登录（none / 空密码均被拒绝），请填写 SSH 密码或私钥",
+                        e2,
+                    )
+                }
+            }
         }
         if (!client.isAuthenticated) throw SshException("SSH 认证失败")
         if (pinnedFingerprint != null && fingerprint != pinnedFingerprint) {
