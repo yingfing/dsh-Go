@@ -163,6 +163,7 @@ private fun AddHostCard(
     var sshUser by remember { mutableStateOf("root") }
     var sshPassword by remember { mutableStateOf("") }
     var launchCommand by remember { mutableStateOf(io.github.yingfing.dshgo.data.RemoteBootstrap.DEFAULT_LAUNCH_COMMAND) }
+    var startTimeout by remember { mutableStateOf("180") }
     Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Column(Modifier.padding(16.dp)) {
             Text("添加主机", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
@@ -193,6 +194,10 @@ private fun AddHostCard(
                 OutlinedTextField(launchCommand, { launchCommand = it },
                     label = { Text("远端启动命令（默认 dsh web）") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(startTimeout, { startTimeout = it },
+                    label = { Text("启动等待秒数（默认 180，npx 首跑可调大）") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
             } else {
                 OutlinedTextField(url, { url = it }, label = { Text("地址（http://192.168.1.10:3080）") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true)
@@ -218,6 +223,7 @@ private fun AddHostCard(
                                 launchCommand = launchCommand.trim().ifBlank {
                                     io.github.yingfing.dshgo.data.RemoteBootstrap.DEFAULT_LAUNCH_COMMAND
                                 },
+                                startTimeoutSeconds = startTimeout.trim().toIntOrNull()?.coerceIn(5, 600) ?: 180,
                             ) else io.github.yingfing.dshgo.data.StoredHost(
                                 id = id, name = name, baseUrl = url.trim(), kind = "direct",
                                 launchToken = token, pastedCookie = cookie,
@@ -336,6 +342,7 @@ class HostsViewModel : ViewModel() {
                 pastedCookie = stored.pastedCookie, sshHost = stored.sshHost, sshPort = stored.sshPort,
                 sshUser = stored.sshUser, sshPassword = stored.sshPassword,
                 launchCommand = stored.launchCommand,
+                startTimeoutSeconds = stored.startTimeoutSeconds,
                 sshFingerprint = stored.sshFingerprint.ifBlank { it.sshFingerprint },
             ) else it }
         } else hosts.value + stored
@@ -372,7 +379,8 @@ class HostsViewModel : ViewModel() {
                 hosts.value = hosts.value.map { if (it.id == pinned.id) pinned else it }
                 store.save(hosts.value)
             }
-            val endpoint = io.github.yingfing.dshgo.data.RemoteBootstrap.ensureRunning(ssh, h.launchCommand)
+            val endpoint = io.github.yingfing.dshgo.data.RemoteBootstrap.ensureRunning(
+                ssh, h.launchCommand, h.startTimeoutSeconds)
             val localPort = ssh.localForward(endpoint.port)
             io.github.yingfing.dshgo.data.DshHost(
                 id = h.id, name = h.name,

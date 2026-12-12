@@ -24,6 +24,8 @@ data class StoredHost(
     val sshFingerprint: String = "",
     /** 远端拉起命令，默认 `dsh web` */
     val launchCommand: String = RemoteBootstrap.DEFAULT_LAUNCH_COMMAND,
+    /** 远端启动等待秒数（npx 首跑下载包慢，可调大），默认 180 */
+    val startTimeoutSeconds: Int = 180,
 ) {
     val isSsh: Boolean get() = kind == "ssh"
 }

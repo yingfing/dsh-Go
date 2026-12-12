@@ -172,8 +172,8 @@ fi
     }
 
     /** 启动并等待日志出现 launch url。 */
-    fun start(ssh: SshTransport, launchCommand: String, forceRestart: Boolean = false): Endpoint {
-        val out = ssh.exec(startScript(launchCommand, forceRestart), timeoutSeconds = 110)
+    fun start(ssh: SshTransport, launchCommand: String, forceRestart: Boolean = false, startTimeoutSeconds: Int = 180): Endpoint {
+        val out = ssh.exec(startScript(launchCommand, forceRestart, startTimeoutSeconds), timeoutSeconds = startTimeoutSeconds + 50)
         var pid: Int? = null
         var url: String? = null
         for (t in tagged(out)) when (t.key) {
@@ -188,7 +188,68 @@ fi
         return Endpoint(parsed.first, parsed.second, reused = false, pid = pid)
     }
 
-    /** 探测 + 按需启动。 */
-    fun ensureRunning(ssh: SshTransport, launchCommand: String): Endpoint =
-        probe(ssh, launchCommand) ?: start(ssh, launchCommand)
+    /** 探测远端 shell 类型：Windows OpenSSH 默认 shell 是 cmd（`echo %OS%` 输出 Windows_NT）。 */
+    fun isWindows(ssh: SshTransport): Boolean {
+        val out = runCatching { ssh.exec("echo %OS%", timeoutSeconds = 10) }.getOrDefault("")
+        return out.contains("Windows_NT")
+    }
+
+    /**
+     * Windows 启动脚本（PowerShell 单行，分号分隔；避免双引号——整段包在 powershell -Command "..." 里）。
+     * 逻辑：目录准备 → 已有日志含 token 且端口存活则复用 → 否则 Start-Process 后台启动 → 轮询日志拿 URL。
+     */
+    fun windowsStartScript(launchCommand: String, startTimeoutSeconds: Int): String {
+        val seconds = startTimeoutSeconds.coerceIn(5, 600)
+        val cmd = launchCommand.replace("'", "''") // PowerShell 单引号转义
+        return listOf(
+            "\$ErrorActionPreference='SilentlyContinue'",
+            "\$D=Join-Path \$env:USERPROFILE '.dsh-app-remote'",
+            "New-Item -ItemType Directory -Force \$D | Out-Null",
+            "Set-Location \$D",
+            "Write-Output ('DSHAPP home ' + \$env:USERPROFILE)",
+            "\$pat='https?://127\\.0\\.0\\.1:\\d+/[^ ]*token=[^ &]+'",
+            "function TryUrl{ \$m=Select-String -Path .\\web.log -Pattern \$pat | Select-Object -Last 1; if(\$m){\$m.Matches[0].Value}else{\$null} }",
+            "\$u=TryUrl",
+            "if(\$u){",
+            "  \$port=[int]([regex]::Match(\$u,'127\\.0\\.0\\.1:(\\d+)').Groups[1].Value)",
+            "  \$c=New-Object Net.Sockets.TcpClient",
+            "  \$ok=try{\$c.Connect('127.0.0.1',\$port);\$true}catch{\$false}; \$c.Close()",
+            "  if(\$ok){ Write-Output ('DSHAPP url ' + \$u); exit 0 }",
+            "}",
+            "'' | Set-Content .\\web.log",
+            "Start-Process -WindowStyle Hidden cmd -ArgumentList ('/c cd /d \"' + \$D + '\" && $cmd --host 127.0.0.1 --port 0 --no-open > web.log 2>&1')",
+            "for(\$i=0; \$i -lt $seconds; \$i++){",
+            "  \$u=TryUrl",
+            "  if(\$u){ Write-Output ('DSHAPP url ' + \$u); exit 0 }",
+            "  Start-Sleep 1",
+            "}",
+            "Write-Output 'DSHAPP timeout'",
+            "Get-Content .\\web.log -Tail 20 | ForEach-Object { Write-Output ('DSHAPP log ' + \$_) }",
+        ).joinToString("; ")
+    }
+
+    /** Windows 探测+按需启动（复用条件：日志有 token 且对应端口可连通）。 */
+    fun ensureRunningWindows(ssh: SshTransport, launchCommand: String, startTimeoutSeconds: Int = 180): Endpoint {
+        val script = windowsStartScript(launchCommand, startTimeoutSeconds)
+        val out = ssh.exec("powershell -NoProfile -Command \"$script\"", timeoutSeconds = startTimeoutSeconds + 40)
+        var url: String? = null
+        for (t in tagged(out)) when (t.key) {
+            "url" -> url = t.value
+        }
+        val parsed = url?.let { parseLaunchUrl(it) }
+            ?: throw BootstrapException(
+                "远程启动失败：${tagged(out).filter { it.key == "log" || it.key == "timeout" || it.key == "home" }
+                    .joinToString(" | ") { "${it.key} ${it.value}" }.ifBlank { out.take(300) }}",
+            )
+        return Endpoint(parsed.first, parsed.second, reused = false, pid = null)
+    }
+
+    /** 探测 + 按需启动（Windows 自动走 PowerShell 分支）。 */
+    fun ensureRunning(
+        ssh: SshTransport,
+        launchCommand: String,
+        startTimeoutSeconds: Int = 180,
+    ): Endpoint =
+        if (isWindows(ssh)) ensureRunningWindows(ssh, launchCommand, startTimeoutSeconds)
+        else probe(ssh, launchCommand) ?: start(ssh, launchCommand, startTimeoutSeconds = startTimeoutSeconds)
 }
