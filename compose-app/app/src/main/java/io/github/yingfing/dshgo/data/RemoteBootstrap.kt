@@ -5,6 +5,10 @@ package io.github.yingfing.dshgo.data
  * 状态目录 `$HOME/.dsh-app-remote`（web.pid / web.log / web.cmd / web.st）。
  * 复用存活实例，否则启动 `<launchCommand> --host 127.0.0.1 --port 0 --no-open`，
  * 从日志里抓 `http://127.0.0.1:<port>?token=...` 拿端口与 token。
+ *
+ * ⚠️ 执行方式照抄原项目 remote_shell.dart：**统一 `sh -lc '<script>'`**（登录 shell，
+ * Windows 装了 Git for Windows 也有 sh）。没有 PowerShell 分支——原项目就没有，
+ * 自创分支真机踩了引号/编码坑。远端无 sh 时按 noShell 报清晰错误。
  */
 object RemoteBootstrap {
 
@@ -13,6 +17,26 @@ object RemoteBootstrap {
     private const val STATE_DIR = "\$HOME/.dsh-app-remote"
 
     data class Endpoint(val port: Int, val token: String, val reused: Boolean, val pid: Int?)
+
+    // ---- 原项目 loginShell()：`sh -lc '<escaped>'` ----------------------------
+
+    /**
+     * `sh -lc '<script>'`：bash/zsh/fish/busybox 账号都能跑（原项目注释原话）。
+     * 与 POSIX sh 不同，fish 会解释 \\ 和 \'——因此把引号和反斜杠都放到引号外，
+     * 保证账号 shell 原样把脚本传给 sh。
+     */
+    fun loginShell(script: String): String {
+        // 原项目 Dart: script.replaceAllMapped(r"['\\]", (m) => "'\\${m[0]}'")
+        // 即每个 ' → '\''，每个 \ → '\\'（关引号 + 转义字符 + 重开引号）
+        val escaped = Regex("['\\\\]").replace(script) { m -> "'\\" + m.value + "'" }
+        return "sh -lc '$escaped'"
+    }
+
+    /** 原项目 _missingShell：stderr 里 sh 缺失的特征。 */
+    private val missingShellRegex = Regex(
+        "'sh' is not recognized|sh: (command )?not found|command not found: sh|No such file or directory.*\\bsh\\b",
+        RegexOption.IGNORE_CASE,
+    )
 
     // ---- 脚本（POSIX sh） ----------------------------------------------------
 
@@ -123,13 +147,13 @@ fi
         b.append("  L=${'$'}(grep -E 'https?://[^ ]*[?&]token=' \"${'$'}D/web.log\" 2>/dev/null | tail -n 1)\n")
         b.append("  if [ -n \"${'$'}L\" ]; then printf 'DSHAPP url %s\\n' \"${'$'}L\"; exit 0; fi\n")
         b.append("  if ! kill -0 \"${'$'}P\" 2>/dev/null; then\n")
-        b.append("    printf 'DSHAPP exited\\n'; tail -n 20 \"${'$'}D/web.log\" 2>/dev/null | sed 's/^/DSHAPP log /'; exit 1\n")
+        b.append("    printf 'DSHAPP exited\\n'; tail -n 20 \"${'$'}D/web.log\" 2>/dev/null | sed '/^$/d; s/^/DSHAPP log /'; exit 1\n")
         b.append("  fi\n")
         b.append("  sleep 1; i=${'$'}((i+1))\n")
-        // 每 3 秒把远端日志尾部实时回传（界面进度显示用；tagged() 只认 DSHAPP 前缀，无副作用）
-        b.append("  if ${'$'}((i % 3)) -eq 0; then tail -n 5 \"${'$'}D/web.log\" 2>/dev/null | sed 's/^/DSHAPP log /'; fi\n")
+        // 每 3 秒把远端日志尾部实时回传（界面进度显示用；空行过滤掉，tagged() 只认 DSHAPP 前缀）
+        b.append("  if ${'$'}((i % 3)) -eq 0; then tail -n 5 \"${'$'}D/web.log\" 2>/dev/null | sed '/^$/d; s/^/DSHAPP log /'; fi\n")
         b.append("done\n")
-        b.append("printf 'DSHAPP timeout\\n'; tail -n 20 \"${'$'}D/web.log\" 2>/dev/null | sed 's/^/DSHAPP log /'; exit 1\n")
+        b.append("printf 'DSHAPP timeout\\n'; tail -n 20 \"${'$'}D/web.log\" 2>/dev/null | sed '/^$/d; s/^/DSHAPP log /'; exit 1\n")
         return b.toString()
     }
 
@@ -155,9 +179,22 @@ fi
 
     class BootstrapException(message: String) : SshException(message)
 
+    /** 原项目 _missingShell：远端 sh 缺失（stderr 特征匹配）。 */
+    private fun missingShell(result: SshTransport.ExecResult): Boolean =
+        !result.stdout.contains("$TAG ") && missingShellRegex.containsMatchIn(result.stderr)
+
+    private fun noShellError(result: SshTransport.ExecResult): BootstrapException =
+        BootstrapException(
+            "远端没有可用的 POSIX sh（Windows 主机请安装 Git for Windows，或在 Linux/macOS 上使用）；" +
+                "也可以改用「HTTP 直连」。" +
+                result.stderr.trim().take(120).let { if (it.isBlank()) "" else "（远端报错：$it）" },
+        )
+
     /** 探测：存活且命令一致则直接复用。 */
     fun probe(ssh: SshTransport, launchCommand: String): Endpoint? {
-        val out = ssh.exec(probeScript(launchCommand), timeoutSeconds = 25)
+        val result = ssh.execResult(loginShell(probeScript(launchCommand)), timeoutSeconds = 25)
+        if (missingShell(result)) throw noShellError(result)
+        val out = result.stdout
         var pid: Int? = null
         var same = false
         var url: String? = null
@@ -173,7 +210,7 @@ fi
         return null
     }
 
-    /** 启动并等待日志出现 launch url。 */
+    /** 启动并等待日志出现 launch url。错误分类照原项目 parseStart（nodsh/exited/timeout）。 */
     fun start(
         ssh: SshTransport,
         launchCommand: String,
@@ -181,99 +218,61 @@ fi
         startTimeoutSeconds: Int = 180,
         onLine: ((String) -> Unit)? = null,
     ): Endpoint {
-        val out = ssh.exec(
-            startScript(launchCommand, forceRestart, startTimeoutSeconds),
+        val result = ssh.execResult(
+            loginShell(startScript(launchCommand, forceRestart, startTimeoutSeconds)),
             timeoutSeconds = startTimeoutSeconds + 50,
             onLine = onLine,
         )
+        if (missingShell(result)) throw noShellError(result)
+        return parseStart(result.stdout, launchCommand)
+    }
+
+    /** 原项目 parseStart 的 Kotlin 版：解析 url 或抛分类明确的错误。 */
+    private fun parseStart(stdout: String, launchCommand: String): Endpoint {
         var pid: Int? = null
         var url: String? = null
-        for (t in tagged(out)) when (t.key) {
+        var noDsh = false
+        var exited = false
+        var timedOut = false
+        val log = mutableListOf<String>()
+        for (t in tagged(stdout)) when (t.key) {
             "started" -> pid = t.value.trim().toIntOrNull()
             "url" -> url = t.value
+            "nodsh" -> noDsh = true
+            "exited" -> exited = true
+            "timeout" -> timedOut = true
+            "log" -> log.add(t.value)
         }
         val parsed = url?.let { parseLaunchUrl(it) }
-            ?: throw BootstrapException(
-                "远程启动失败：${tagged(out).filter { it.key == "log" || it.key == "exited" || it.key == "timeout" || it.key == "nodsh" }
-                    .joinToString(" | ") { "${it.key} ${it.value}" }.ifBlank { out.take(300) }}",
+        if (parsed != null) return Endpoint(parsed.first, parsed.second, reused = false, pid = pid)
+
+        // 原项目：token 值脱敏后取非空日志行
+        val tail = log.map { it.replace(Regex("token=[^\\s&#]+", RegexOption.IGNORE_CASE), "token=•••") }
+            .filter { it.isNotBlank() }.joinToString("\n").trim().take(400)
+        val custom = launchCommand != DEFAULT_LAUNCH_COMMAND
+        if (noDsh || (exited && Regex(
+                "command not found|not found|No such file or directory|can.t open|ENOENT",
+                RegexOption.IGNORE_CASE).containsMatchIn(tail))
+        ) {
+            throw BootstrapException(
+                (if (custom) "找不到启动命令 `$launchCommand`" else "远端没有 dsh，先安装：npm install -g @deepseek-ai/dsh") +
+                    (if (tail.isBlank()) "" else "\n日志：\n$tail"),
             )
-        return Endpoint(parsed.first, parsed.second, reused = false, pid = pid)
-    }
-
-    /** 探测远端 shell 类型：Windows OpenSSH 默认 shell 是 cmd（`echo %OS%` 输出 Windows_NT）。 */
-    fun isWindows(ssh: SshTransport): Boolean {
-        val out = runCatching { ssh.exec("echo %OS%", timeoutSeconds = 10) }.getOrDefault("")
-        return out.contains("Windows_NT")
-    }
-
-    /**
-     * Windows 启动脚本（PowerShell 单行，分号分隔；避免双引号——整段包在 powershell -Command "..." 里）。
-     * 逻辑：目录准备 → 已有日志含 token 且端口存活则复用 → 否则 Start-Process 后台启动 → 轮询日志拿 URL。
-     */
-    fun windowsStartScript(launchCommand: String, startTimeoutSeconds: Int): String {
-        val seconds = startTimeoutSeconds.coerceIn(5, 600)
-        val cmd = launchCommand.replace("'", "''") // PowerShell 单引号转义
-        return listOf(
-            "\$ErrorActionPreference='SilentlyContinue'",
-            "\$D=Join-Path \$env:USERPROFILE '.dsh-app-remote'",
-            "New-Item -ItemType Directory -Force \$D | Out-Null",
-            "Set-Location \$D",
-            "Write-Output ('DSHAPP home ' + \$env:USERPROFILE)",
-            "\$pat='https?://127\\.0\\.0\\.1:\\d+/[^ ]*token=[^ &]+'",
-            "function TryUrl{ \$m=Select-String -Path .\\web.log -Pattern \$pat | Select-Object -Last 1; if(\$m){\$m.Matches[0].Value}else{\$null} }",
-            "\$u=TryUrl",
-            "if(\$u){",
-            "  \$port=[int]([regex]::Match(\$u,'127\\.0\\.0\\.1:(\\d+)').Groups[1].Value)",
-            "  \$c=New-Object Net.Sockets.TcpClient",
-            "  \$ok=try{\$c.Connect('127.0.0.1',\$port);\$true}catch{\$false}; \$c.Close()",
-            "  if(\$ok){ Write-Output ('DSHAPP url ' + \$u); exit 0 }",
-            "}",
-            "'' | Set-Content .\\web.log",
-            "Start-Process -WindowStyle Hidden cmd -WorkingDirectory \$D -ArgumentList ('$cmd --host 127.0.0.1 --port 0 --no-open > web.log 2>&1')",
-            "for(\$i=0; \$i -lt $seconds; \$i++){",
-            "  \$u=TryUrl",
-            "  if(\$u){ Write-Output ('DSHAPP url ' + \$u); exit 0 }",
-            "  if(\$i % 3 -eq 0){ Get-Content .\\web.log -Tail 5 -ErrorAction SilentlyContinue | ForEach-Object { Write-Output ('DSHAPP log ' + \$_) } }",
-            "  Start-Sleep 1",
-            "}",
-            "Write-Output 'DSHAPP timeout'",
-            "Get-Content .\\web.log -Tail 20 | ForEach-Object { Write-Output ('DSHAPP log ' + \$_) }",
-        ).joinToString("; ")
-    }
-
-    /** Windows 探测+按需启动（复用条件：日志有 token 且对应端口可连通）。onLine 实时回调每行输出。 */
-    fun ensureRunningWindows(
-        ssh: SshTransport,
-        launchCommand: String,
-        startTimeoutSeconds: Int = 180,
-        onLine: ((String) -> Unit)? = null,
-    ): Endpoint {
-        val script = windowsStartScript(launchCommand, startTimeoutSeconds)
-        val out = ssh.exec(
-            "powershell -NoProfile -Command \"$script\"",
-            timeoutSeconds = startTimeoutSeconds + 40,
-            onLine = onLine,
+        }
+        if (timedOut) throw BootstrapException(
+            "启动超时（等待期间日志没有出现 token URL）" + (if (tail.isBlank()) "，且日志为空——检查启动命令是否正确" else "\n日志：\n$tail"),
         )
-        var url: String? = null
-        for (t in tagged(out)) when (t.key) {
-            "url" -> url = t.value
-        }
-        val parsed = url?.let { parseLaunchUrl(it) }
-            ?: throw BootstrapException(
-                "远程启动失败：${tagged(out).filter { it.key == "log" || it.key == "timeout" || it.key == "home" }
-                    .joinToString(" | ") { "${it.key} ${it.value}" }.ifBlank { out.take(300) }}",
-            )
-        return Endpoint(parsed.first, parsed.second, reused = false, pid = null)
+        if (exited) throw BootstrapException("启动的进程退出了" + (if (tail.isBlank()) "" else "\n日志：\n$tail"))
+        throw BootstrapException("远程启动失败：未解析到 launch URL\n${stdout.take(300)}")
     }
 
-    /** 探测 + 按需启动（Windows 自动走 PowerShell 分支）。onLine 实时回调远端输出行。 */
+    /** 探测 + 按需启动（与原项目一致：统一 `sh -lc`，无平台分支）。onLine 实时回调远端输出行。 */
     fun ensureRunning(
         ssh: SshTransport,
         launchCommand: String,
         startTimeoutSeconds: Int = 180,
         onLine: ((String) -> Unit)? = null,
     ): Endpoint =
-        if (isWindows(ssh)) ensureRunningWindows(ssh, launchCommand, startTimeoutSeconds, onLine)
-        else probe(ssh, launchCommand)
+        probe(ssh, launchCommand)
             ?: start(ssh, launchCommand, startTimeoutSeconds = startTimeoutSeconds, onLine = onLine)
 }

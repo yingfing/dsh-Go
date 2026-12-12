@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -157,6 +158,10 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Button(onClick = { vm.connect(h) }, enabled = !busy) { Text("连接") }
+                        IconButton(onClick = { vm.delete(h) }, enabled = !busy) {
+                            Icon(Icons.Filled.Delete, contentDescription = "删除",
+                                tint = MaterialTheme.colorScheme.outline)
+                        }
                     }
                 }
             }
@@ -317,6 +322,15 @@ class HostsViewModel : ViewModel() {
     fun startAdd() { adding.value = true }
     fun cancelAdd() { adding.value = false }
 
+    fun delete(h: StoredHost) {
+        hosts.value = hosts.value.filterNot { it.id == h.id }
+        store.save(hosts.value)
+        if (EnginePool.engine.value?.host?.id == h.id) {
+            EnginePool.engine.value?.close()
+            EnginePool.engine.value = null
+        }
+    }
+
     fun connect(h: StoredHost) {
         busy.value = true
         status.value = null
@@ -350,22 +364,31 @@ class HostsViewModel : ViewModel() {
                 openEngine(stored)
             } catch (e: Exception) {
                 status.value = "连接失败：${e.message ?: e.javaClass.simpleName}"
+                // 失败也落库（去重更新）：填了半天表单不该白填，修好网络/参数后可直接「连接」
+                saveDedupe(stored)
+                applyPendingFingerprint(stored)
                 busy.value = false
-                return@launch   // 连不上就不保存
+                return@launch
             }
             old?.close()
             EnginePool.engine.value = engine
             saveDedupe(stored)   // 连上了 → 常驻保存（同地址去重更新）
-            // 新主机首连的 TOFU 指纹落库
-            pendingFingerprint?.takeIf { it.first == stored.id }?.let { (_, fp) ->
-                hosts.value = hosts.value.map { if (sameTarget(it, stored) && it.sshFingerprint.isBlank()) it.copy(sshFingerprint = fp) else it }
-                store.save(hosts.value)
-            }
-            pendingFingerprint = null
+            applyPendingFingerprint(stored)
             adding.value = false
             status.value = "已连接"
             busy.value = false
         }
+    }
+
+    /** 新主机首连的 TOFU 指纹落库。 */
+    private fun applyPendingFingerprint(stored: StoredHost) {
+        pendingFingerprint?.takeIf { it.first == stored.id }?.let { (_, fp) ->
+            hosts.value = hosts.value.map {
+                if (sameTarget(it, stored) && it.sshFingerprint.isBlank()) it.copy(sshFingerprint = fp) else it
+            }
+            store.save(hosts.value)
+        }
+        pendingFingerprint = null
     }
 
     /** 轻量 HTTP 探活：任何 HTTP 响应（含 303/4xx）即视为端口活着，不做登录。 */

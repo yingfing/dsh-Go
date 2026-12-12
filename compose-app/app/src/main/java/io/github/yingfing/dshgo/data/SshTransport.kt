@@ -93,8 +93,14 @@ class SshTransport(
         }
     }
 
-    /** 执行远程脚本，返回完整 stdout；onLine 在读到每行输出时实时回调（用于界面进度）。 */
-    fun exec(script: String, timeoutSeconds: Int = 100, onLine: ((String) -> Unit)? = null): String {
+    /** 一次远程执行的结果（对应原项目 RemoteExecResult）。 */
+    data class ExecResult(val stdout: String, val stderr: String)
+
+    /** 执行远程脚本，返回完整结果；onLine 在读到每行输出时实时回调（用于界面进度）。 */
+    fun exec(script: String, timeoutSeconds: Int = 100, onLine: ((String) -> Unit)? = null): String =
+        execResult(script, timeoutSeconds, onLine).stdout
+
+    fun execResult(script: String, timeoutSeconds: Int = 100, onLine: ((String) -> Unit)? = null): ExecResult {
         val session = client.startSession()
         // 看门狗：远端静默（不输出也不退出）时强制关 session 产生 EOF，避免读循环永久阻塞
         val watchdog = Thread {
@@ -105,15 +111,20 @@ class SshTransport(
         try {
             val cmd = session.exec(script)
             val sb = StringBuilder()
+            val errSb = StringBuilder()
             // stderr 必须并发读：串行先读 stdout 再读 stderr 时，
             // stderr 管道缓冲区（~64KB）填满会反过来阻塞远端写 stdout → 死锁
-            Thread { runCatching { cmd.errorStream.readBytes() } }.apply { isDaemon = true }.start()
+            Thread {
+                runCatching {
+                    cmd.errorStream.bufferedReader().forEachLine { errSb.appendLine(it) }
+                }
+            }.apply { isDaemon = true }.start()
             cmd.inputStream.bufferedReader().forEachLine { line ->
                 sb.appendLine(line)
                 onLine?.invoke(line)
             }
             cmd.join(5, TimeUnit.SECONDS)
-            return sb.toString()
+            return ExecResult(sb.toString(), errSb.toString())
         } finally {
             runCatching { watchdog.interrupt() }
             session.close()
