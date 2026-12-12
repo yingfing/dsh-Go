@@ -84,6 +84,7 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
     val adding by vm.adding.collectAsState()
     val status by vm.status.collectAsState()
     val busy by vm.busy.collectAsState()
+    val logs by vm.logs.collectAsState()
 
     Scaffold(
         topBar = {
@@ -113,6 +114,23 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
                 Text(it, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 8.dp))
+            }
+            // 连接/测试过程的实时日志小窗（最新 8 行，等宽字体）
+            if (busy && logs.isNotEmpty()) {
+                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        logs.takeLast(8).forEach { line ->
+                            Text(
+                                "› ${line.take(160)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 1.dp),
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                }
             }
             AddHostCard(
                 expanded = adding,
@@ -289,12 +307,20 @@ class HostsViewModel : ViewModel() {
     val busy = MutableStateFlow(false)
     val status = MutableStateFlow<String?>(null)
 
+    /** 连接/测试过程中的实时日志（界面滚动小窗显示，最新在后）。 */
+    val logs = MutableStateFlow<List<String>>(emptyList())
+
+    fun pushLog(line: String) {
+        logs.value = (logs.value + line).takeLast(100)
+    }
+
     fun startAdd() { adding.value = true }
     fun cancelAdd() { adding.value = false }
 
     fun connect(h: StoredHost) {
         busy.value = true
         status.value = null
+        logs.value = emptyList()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val old = EnginePool.engine.value
             val engine = try {
@@ -317,6 +343,7 @@ class HostsViewModel : ViewModel() {
         val stored = if (!h.isSsh) h.copy(baseUrl = normalizeBaseUrl(h.baseUrl)) else h
         busy.value = true
         status.value = "连接中…"
+        logs.value = emptyList()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val old = EnginePool.engine.value
             val engine = try {
@@ -358,16 +385,19 @@ class HostsViewModel : ViewModel() {
         val candidate = if (!h.isSsh) h.copy(baseUrl = normalizeBaseUrl(h.baseUrl)) else h
         busy.value = true
         status.value = "测试中…"
+        logs.value = emptyList()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             var ssh: io.github.yingfing.dshgo.data.SshTransport? = null
             try {
                 if (candidate.isSsh) {
                     status.value = "SSH 认证中…"
+                    pushLog("SSH 连接 ${candidate.sshHost}:${candidate.sshPort}（用户 ${candidate.sshUser.ifBlank { "免密" }}）")
                     ssh = io.github.yingfing.dshgo.data.SshTransport(
                         sshHost = candidate.sshHost, sshPort = candidate.sshPort, user = candidate.sshUser,
                         password = candidate.sshPassword, privateKeyPem = candidate.sshPrivateKeyPem,
                         pinnedFingerprint = candidate.sshFingerprint.ifBlank { null },
                     )
+                    pushLog("✅ 认证通过，指纹 ${ssh.fingerprint.take(16)}…")
                     if (candidate.sshFingerprint.isBlank()) {
                         pinFingerprint(candidate, ssh.fingerprint)
                     }
@@ -375,13 +405,17 @@ class HostsViewModel : ViewModel() {
                     val endpoint = io.github.yingfing.dshgo.data.RemoteBootstrap.ensureRunning(
                         ssh, candidate.launchCommand, candidate.startTimeoutSeconds,
                         onLine = { line ->
+                            pushLog(line)
                             if (line.startsWith("DSHAPP log ")) {
                                 status.value = "远端：${line.removePrefix("DSHAPP log ").takeLast(120)}"
+                            } else if (line.startsWith("DSHAPP url ")) {
+                                status.value = "引擎就绪，建立隧道…"
                             } else if (line.startsWith("DSHAPP ")) {
                                 status.value = line.take(120)
                             }
                         },
                     )
+                    pushLog("隧道转发 127.0.0.1 → 远端 127.0.0.1:${endpoint.port}")
                     val localPort = ssh.localForward(endpoint.port)
                     status.value = "HTTP 探活 127.0.0.1:$localPort…"
                     if (!httpProbe(
@@ -454,27 +488,37 @@ class HostsViewModel : ViewModel() {
         var ssh: io.github.yingfing.dshgo.data.SshTransport? = null
         val dshHost: io.github.yingfing.dshgo.data.DshHost = if (h.isSsh) {
             // SSH 模式：连上 → 探测/拉起 dsh web → 本地转发隧道 → 在隧道上登录
+            status.value = "SSH 连接中…"
+            pushLog("SSH 连接 ${h.sshHost}:${h.sshPort}（用户 ${h.sshUser.ifBlank { "免密" }}）")
             ssh = io.github.yingfing.dshgo.data.SshTransport(
                 sshHost = h.sshHost, sshPort = h.sshPort, user = h.sshUser,
                 password = h.sshPassword, privateKeyPem = h.sshPrivateKeyPem,
                 pinnedFingerprint = h.sshFingerprint.ifBlank { null },
             )
+            pushLog("✅ 认证通过，指纹 ${ssh.fingerprint.take(16)}…")
             // 首连固定指纹（按同目标匹配，覆盖已入库主机；新主机由 addAndConnect 落库）
             if (h.sshFingerprint.isBlank()) {
                 pinFingerprint(h, ssh.fingerprint)
             }
+            status.value = "探测/拉起 dsh web…"
             val endpoint = io.github.yingfing.dshgo.data.RemoteBootstrap.ensureRunning(
                 ssh, h.launchCommand, h.startTimeoutSeconds,
                 onLine = { line ->
+                    pushLog(line)
                     // 实时把远端过程回显到界面（DSHAPP log 去前缀；其余行原样）
                     if (line.startsWith("DSHAPP log ")) {
                         status.value = "远端：${line.removePrefix("DSHAPP log ").takeLast(120)}"
+                    } else if (line.startsWith("DSHAPP url ")) {
+                        status.value = "引擎就绪，建立隧道…"
                     } else if (line.startsWith("DSHAPP ")) {
                         status.value = line.take(120)
                     }
                 },
             )
+            pushLog("隧道转发 127.0.0.1 → 远端 127.0.0.1:${endpoint.port}${if (endpoint.reused) "（复用已有实例）" else "（新启动 pid=${endpoint.pid ?: "?"}）"}")
             val localPort = ssh.localForward(endpoint.port)
+            status.value = "登录引擎…"
+            pushLog("本地端口 127.0.0.1:$localPort，登录中…")
             io.github.yingfing.dshgo.data.DshHost(
                 id = h.id, name = h.name,
                 baseUrl = "http://127.0.0.1:$localPort",
@@ -482,18 +526,24 @@ class HostsViewModel : ViewModel() {
                 hostHeader = "127.0.0.1:${endpoint.port}",
             )
         } else {
+            status.value = "登录引擎…"
+            pushLog("直连 ${h.baseUrl}")
             io.github.yingfing.dshgo.data.DshHost(id = h.id, name = h.name, baseUrl = h.baseUrl,
                 launchToken = h.launchToken, pastedCookie = h.pastedCookie)
         }
         try {
             val conn = DshConnection(dshHost)
             conn.login()  // 网络 IO，须在 IO 线程
+            pushLog("✅ 登录成功")
+            status.value = "建立 WebSocket…"
             val mux = DshMux(conn)
             val api = DshApi(conn, mux, io.github.yingfing.dshgo.AppGraph.appScope)
             mux.connect()
             if (!mux.awaitReady(10)) throw io.github.yingfing.dshgo.data.SshException("WebSocket 握手超时（引擎 10 秒内未响应）")
+            pushLog("✅ 握手完成，已连接")
             return EnginePool.Engine(h, conn, mux, api, ssh)
         } catch (e: Exception) {
+            pushLog("❌ ${e.message ?: e.javaClass.simpleName}")
             ssh?.close()
             throw e
         }

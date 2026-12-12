@@ -229,7 +229,7 @@ fi
             "  if(\$ok){ Write-Output ('DSHAPP url ' + \$u); exit 0 }",
             "}",
             "'' | Set-Content .\\web.log",
-            "Start-Process -WindowStyle Hidden cmd -ArgumentList ('/c cd /d \"' + \$D + '\" && $cmd --host 127.0.0.1 --port 0 --no-open > web.log 2>&1')",
+            "Start-Process -WindowStyle Hidden cmd -WorkingDirectory \$D -ArgumentList ('$cmd --host 127.0.0.1 --port 0 --no-open > web.log 2>&1')",
             "for(\$i=0; \$i -lt $seconds; \$i++){",
             "  \$u=TryUrl",
             "  if(\$u){ Write-Output ('DSHAPP url ' + \$u); exit 0 }",

@@ -49,6 +49,9 @@ class SshTransport(
 
     init {
         ensureCryptoProvider()
+        // 连接/读超时：默认 0 = 无限等待，主机不可达时会永久卡死
+        client.connectTimeout = 15000
+        client.timeout = 30000
         // 指纹校验自己做（TOFU），这里放行底层校验
         client.addHostKeyVerifier(object : net.schmizz.sshj.transport.verification.HostKeyVerifier {
             override fun verify(hostname: String?, port: Int, key: java.security.PublicKey?): Boolean {
@@ -93,35 +96,52 @@ class SshTransport(
     /** 执行远程脚本，返回完整 stdout；onLine 在读到每行输出时实时回调（用于界面进度）。 */
     fun exec(script: String, timeoutSeconds: Int = 100, onLine: ((String) -> Unit)? = null): String {
         val session = client.startSession()
+        // 看门狗：远端静默（不输出也不退出）时强制关 session 产生 EOF，避免读循环永久阻塞
+        val watchdog = Thread {
+            try { Thread.sleep(timeoutSeconds * 1000L) } catch (_: InterruptedException) { return@Thread }
+            runCatching { session.close() }
+        }.apply { isDaemon = true }
+        watchdog.start()
         try {
             val cmd = session.exec(script)
             val sb = StringBuilder()
+            // stderr 必须并发读：串行先读 stdout 再读 stderr 时，
+            // stderr 管道缓冲区（~64KB）填满会反过来阻塞远端写 stdout → 死锁
+            Thread { runCatching { cmd.errorStream.readBytes() } }.apply { isDaemon = true }.start()
             cmd.inputStream.bufferedReader().forEachLine { line ->
                 sb.appendLine(line)
                 onLine?.invoke(line)
             }
-            // 读 stderr 以防管道阻塞
-            runCatching { cmd.errorStream.readBytes() }
-            cmd.join(timeoutSeconds.toLong(), TimeUnit.SECONDS)
+            cmd.join(5, TimeUnit.SECONDS)
             return sb.toString()
         } finally {
+            runCatching { watchdog.interrupt() }
             session.close()
         }
     }
 
+    private val forwardServers = java.util.concurrent.CopyOnWriteArrayList<ServerSocket>()
+
     /**
      * 打开本地端口转发隧道到远端 127.0.0.1:[remotePort]。
      * 返回本地监听端口（baseUrl 用 http://127.0.0.1:<localPort>）。
+     * ⚠️ sshj 的 LocalPortForwarder.listen() 在当前线程阻塞 accept，必须放后台线程，
+     * 否则调用方协程被永久卡死（真机踩过：状态停在 DSHAPP url 后转圈不止）。
      */
     fun localForward(remotePort: Int): Int {
         val server = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
-        client.newLocalPortForwarder(
+        val forwarder = client.newLocalPortForwarder(
             Parameters("127.0.0.1", server.localPort, "127.0.0.1", remotePort), server,
-        ).listen()
+        )
+        forwardServers.add(server)
+        Thread { runCatching { forwarder.listen() } }.apply { isDaemon = true }.start()
         return server.localPort
     }
 
     override fun close() {
+        // 先关监听 socket（accept 抛异常退出转发线程），再断开 SSH
+        runCatching { forwardServers.forEach { it.close() } }
+        forwardServers.clear()
         runCatching { client.disconnect() }
     }
 }
