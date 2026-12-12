@@ -90,16 +90,20 @@ class SshTransport(
         }
     }
 
-    /** 执行远程脚本，返回完整 stdout（exitCode 非法值时抛异常由调用方决定）。 */
-    fun exec(script: String, timeoutSeconds: Int = 100): String {
+    /** 执行远程脚本，返回完整 stdout；onLine 在读到每行输出时实时回调（用于界面进度）。 */
+    fun exec(script: String, timeoutSeconds: Int = 100, onLine: ((String) -> Unit)? = null): String {
         val session = client.startSession()
         try {
             val cmd = session.exec(script)
-            val out = cmd.inputStream.readBytes().toString(Charsets.UTF_8)
+            val sb = StringBuilder()
+            cmd.inputStream.bufferedReader().forEachLine { line ->
+                sb.appendLine(line)
+                onLine?.invoke(line)
+            }
             // 读 stderr 以防管道阻塞
             runCatching { cmd.errorStream.readBytes() }
             cmd.join(timeoutSeconds.toLong(), TimeUnit.SECONDS)
-            return out
+            return sb.toString()
         } finally {
             session.close()
         }

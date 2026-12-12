@@ -126,6 +126,8 @@ fi
         b.append("    printf 'DSHAPP exited\\n'; tail -n 20 \"${'$'}D/web.log\" 2>/dev/null | sed 's/^/DSHAPP log /'; exit 1\n")
         b.append("  fi\n")
         b.append("  sleep 1; i=${'$'}((i+1))\n")
+        // 每 3 秒把远端日志尾部实时回传（界面进度显示用；tagged() 只认 DSHAPP 前缀，无副作用）
+        b.append("  if ${'$'}((i % 3)) -eq 0; then tail -n 5 \"${'$'}D/web.log\" 2>/dev/null | sed 's/^/DSHAPP log /'; fi\n")
         b.append("done\n")
         b.append("printf 'DSHAPP timeout\\n'; tail -n 20 \"${'$'}D/web.log\" 2>/dev/null | sed 's/^/DSHAPP log /'; exit 1\n")
         return b.toString()
@@ -172,8 +174,18 @@ fi
     }
 
     /** 启动并等待日志出现 launch url。 */
-    fun start(ssh: SshTransport, launchCommand: String, forceRestart: Boolean = false, startTimeoutSeconds: Int = 180): Endpoint {
-        val out = ssh.exec(startScript(launchCommand, forceRestart, startTimeoutSeconds), timeoutSeconds = startTimeoutSeconds + 50)
+    fun start(
+        ssh: SshTransport,
+        launchCommand: String,
+        forceRestart: Boolean = false,
+        startTimeoutSeconds: Int = 180,
+        onLine: ((String) -> Unit)? = null,
+    ): Endpoint {
+        val out = ssh.exec(
+            startScript(launchCommand, forceRestart, startTimeoutSeconds),
+            timeoutSeconds = startTimeoutSeconds + 50,
+            onLine = onLine,
+        )
         var pid: Int? = null
         var url: String? = null
         for (t in tagged(out)) when (t.key) {
@@ -221,6 +233,7 @@ fi
             "for(\$i=0; \$i -lt $seconds; \$i++){",
             "  \$u=TryUrl",
             "  if(\$u){ Write-Output ('DSHAPP url ' + \$u); exit 0 }",
+            "  if(\$i % 3 -eq 0){ Get-Content .\\web.log -Tail 5 -ErrorAction SilentlyContinue | ForEach-Object { Write-Output ('DSHAPP log ' + \$_) } }",
             "  Start-Sleep 1",
             "}",
             "Write-Output 'DSHAPP timeout'",
@@ -228,10 +241,19 @@ fi
         ).joinToString("; ")
     }
 
-    /** Windows 探测+按需启动（复用条件：日志有 token 且对应端口可连通）。 */
-    fun ensureRunningWindows(ssh: SshTransport, launchCommand: String, startTimeoutSeconds: Int = 180): Endpoint {
+    /** Windows 探测+按需启动（复用条件：日志有 token 且对应端口可连通）。onLine 实时回调每行输出。 */
+    fun ensureRunningWindows(
+        ssh: SshTransport,
+        launchCommand: String,
+        startTimeoutSeconds: Int = 180,
+        onLine: ((String) -> Unit)? = null,
+    ): Endpoint {
         val script = windowsStartScript(launchCommand, startTimeoutSeconds)
-        val out = ssh.exec("powershell -NoProfile -Command \"$script\"", timeoutSeconds = startTimeoutSeconds + 40)
+        val out = ssh.exec(
+            "powershell -NoProfile -Command \"$script\"",
+            timeoutSeconds = startTimeoutSeconds + 40,
+            onLine = onLine,
+        )
         var url: String? = null
         for (t in tagged(out)) when (t.key) {
             "url" -> url = t.value
@@ -244,12 +266,14 @@ fi
         return Endpoint(parsed.first, parsed.second, reused = false, pid = null)
     }
 
-    /** 探测 + 按需启动（Windows 自动走 PowerShell 分支）。 */
+    /** 探测 + 按需启动（Windows 自动走 PowerShell 分支）。onLine 实时回调远端输出行。 */
     fun ensureRunning(
         ssh: SshTransport,
         launchCommand: String,
         startTimeoutSeconds: Int = 180,
+        onLine: ((String) -> Unit)? = null,
     ): Endpoint =
-        if (isWindows(ssh)) ensureRunningWindows(ssh, launchCommand, startTimeoutSeconds)
-        else probe(ssh, launchCommand) ?: start(ssh, launchCommand, startTimeoutSeconds = startTimeoutSeconds)
+        if (isWindows(ssh)) ensureRunningWindows(ssh, launchCommand, startTimeoutSeconds, onLine)
+        else probe(ssh, launchCommand)
+            ?: start(ssh, launchCommand, startTimeoutSeconds = startTimeoutSeconds, onLine = onLine)
 }

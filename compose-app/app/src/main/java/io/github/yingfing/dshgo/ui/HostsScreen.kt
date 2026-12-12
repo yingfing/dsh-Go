@@ -380,7 +380,16 @@ class HostsViewModel : ViewModel() {
                 store.save(hosts.value)
             }
             val endpoint = io.github.yingfing.dshgo.data.RemoteBootstrap.ensureRunning(
-                ssh, h.launchCommand, h.startTimeoutSeconds)
+                ssh, h.launchCommand, h.startTimeoutSeconds,
+                onLine = { line ->
+                    // 实时把远端过程回显到界面（DSHAPP log 去前缀；其余行原样）
+                    if (line.startsWith("DSHAPP log ")) {
+                        status.value = "远端：${line.removePrefix("DSHAPP log ").takeLast(120)}"
+                    } else if (line.startsWith("DSHAPP ")) {
+                        status.value = line.take(120)
+                    }
+                },
+            )
             val localPort = ssh.localForward(endpoint.port)
             io.github.yingfing.dshgo.data.DshHost(
                 id = h.id, name = h.name,
