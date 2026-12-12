@@ -1,5 +1,6 @@
 package io.github.yingfing.dshgo.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -113,14 +114,14 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 8.dp))
             }
-            if (adding) {
-                AddHostCard(
-                    busy = busy,
-                    onSubmit = { h -> vm.addAndConnect(h) },
-                    onTest = { h -> vm.testHost(h) },
-                    onCancel = { vm.cancelAdd() },
-                )
-            }
+            AddHostCard(
+                expanded = adding,
+                busy = busy,
+                onSubmit = { h -> vm.addAndConnect(h) },
+                onTest = { h -> vm.testHost(h) },
+                onExpand = { vm.startAdd() },
+                onCancel = { vm.cancelAdd() },
+            )
             hosts.forEach { h ->
                 Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -148,11 +149,14 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddHostCard(
+    expanded: Boolean,
     busy: Boolean,
     onSubmit: (io.github.yingfing.dshgo.data.StoredHost) -> Unit,
     onTest: (io.github.yingfing.dshgo.data.StoredHost) -> Unit,
+    onExpand: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    // 卡片常驻组合，remember 的草稿在收起后保留，下次展开不用重新填写
     var sshMode by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
@@ -166,7 +170,21 @@ private fun AddHostCard(
     var startTimeout by remember { mutableStateOf("180") }
     Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Column(Modifier.padding(16.dp)) {
-            Text("添加主机", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
+            Row(
+                Modifier.fillMaxWidth().clickable(enabled = !busy) { if (expanded) onCancel() else onExpand() },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text("添加主机", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.weight(1f))
+                Text(if (expanded) "收起 ▲" else "点击添加 ▼",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (expanded) {
+            Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 FilterChip(selected = !sshMode, onClick = { sshMode = false }, label = { Text("HTTP 直连") })
                 Spacer(Modifier.width(8.dp))
@@ -257,7 +275,8 @@ private fun AddHostCard(
                         (if (sshMode) sshHost.isNotBlank() else url.isNotBlank()),
                 ) { Text("测试") }
                 Spacer(Modifier.width(12.dp))
-                OutlinedButton(onClick = onCancel, enabled = !busy) { Text("取消") }
+                OutlinedButton(onClick = onCancel, enabled = !busy) { Text("收起") }
+            }
             }
         }
     }
