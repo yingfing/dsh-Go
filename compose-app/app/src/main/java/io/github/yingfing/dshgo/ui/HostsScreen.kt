@@ -111,6 +111,9 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
                 color = if (engine != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(vertical = 8.dp),
             )
+            if (engine != null) {
+                Button(onClick = { vm.disconnect() }, enabled = !busy) { Text("断开") }
+            }
             status?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -505,6 +508,13 @@ class HostsViewModel : ViewModel() {
 
     fun testActive() {
         EnginePool.engine.value?.let { connect(it.host) }
+    }
+
+    /** 断开当前主机连接（远端 dsh web 保持运行，下次连接直接复用）。 */
+    fun disconnect() {
+        EnginePool.engine.value?.close()
+        EnginePool.engine.value = null
+        status.value = "已断开"
     }
 
     private fun openEngine(h: StoredHost): EnginePool.Engine {
