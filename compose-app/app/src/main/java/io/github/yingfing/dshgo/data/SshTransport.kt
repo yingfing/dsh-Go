@@ -32,7 +32,23 @@ class SshTransport(
 
     private val client = SSHClient()
 
+    companion object {
+        /** Android 自带的精简版 BC 没有 X25519 等算法；用完整版 BouncyCastle 替换。幂等。 */
+        @Volatile private var providerInstalled = false
+        fun ensureCryptoProvider() {
+            if (providerInstalled) return
+            synchronized(this) {
+                if (providerInstalled) return
+                val bc = org.bouncycastle.jce.provider.BouncyCastleProvider()
+                java.security.Security.removeProvider(bc.name)
+                java.security.Security.insertProviderAt(bc, 1)
+                providerInstalled = true
+            }
+        }
+    }
+
     init {
+        ensureCryptoProvider()
         // 指纹校验自己做（TOFU），这里放行底层校验
         client.addHostKeyVerifier(object : net.schmizz.sshj.transport.verification.HostKeyVerifier {
             override fun verify(hostname: String?, port: Int, key: java.security.PublicKey?): Boolean {

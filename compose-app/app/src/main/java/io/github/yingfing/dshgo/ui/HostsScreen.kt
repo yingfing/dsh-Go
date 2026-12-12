@@ -1,5 +1,7 @@
 package io.github.yingfing.dshgo.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -95,7 +97,11 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
             FloatingActionButton(onClick = { vm.startAdd() }) { Icon(Icons.Filled.Add, "添加主机") }
         },
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp)) {
+        Column(
+            Modifier.padding(padding).fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+        ) {
             Text(
                 engine?.let { "已连接：${it.host.name}" } ?: "未连接",
                 style = MaterialTheme.typography.bodyMedium,
@@ -111,28 +117,27 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
                 AddHostCard(
                     busy = busy,
                     onSubmit = { h -> vm.addAndConnect(h) },
+                    onTest = { h -> vm.testHost(h) },
                     onCancel = { vm.cancelAdd() },
                 )
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(hosts, key = { it.id }) { h ->
-                    Card(Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                if (engine?.host?.id == h.id) Icons.Filled.CheckCircle else Icons.Filled.CloudOff,
-                                contentDescription = null,
-                                tint = if (engine?.host?.id == h.id) MaterialTheme.colorScheme.secondary
-                                       else MaterialTheme.colorScheme.outline,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(h.name, style = MaterialTheme.typography.titleMedium)
-                                Text(if (h.isSsh) "SSH ${h.sshUser}@${h.sshHost}:${h.sshPort}" else h.baseUrl,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Button(onClick = { vm.connect(h) }, enabled = !busy) { Text("连接") }
+            hosts.forEach { h ->
+                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (engine?.host?.id == h.id) Icons.Filled.CheckCircle else Icons.Filled.CloudOff,
+                            contentDescription = null,
+                            tint = if (engine?.host?.id == h.id) MaterialTheme.colorScheme.secondary
+                                   else MaterialTheme.colorScheme.outline,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(h.name, style = MaterialTheme.typography.titleMedium)
+                            Text(if (h.isSsh) "SSH ${h.sshUser}@${h.sshHost}:${h.sshPort}" else h.baseUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        Button(onClick = { vm.connect(h) }, enabled = !busy) { Text("连接") }
                     }
                 }
             }
@@ -145,6 +150,7 @@ fun HostsScreen(vm: HostsViewModel = viewModel()) {
 private fun AddHostCard(
     busy: Boolean,
     onSubmit: (io.github.yingfing.dshgo.data.StoredHost) -> Unit,
+    onTest: (io.github.yingfing.dshgo.data.StoredHost) -> Unit,
     onCancel: () -> Unit,
 ) {
     var sshMode by remember { mutableStateOf(false) }
@@ -225,6 +231,26 @@ private fun AddHostCard(
                     else Text("连接并保存")
                 }
                 Spacer(Modifier.width(12.dp))
+                OutlinedButton(
+                    onClick = {
+                        val id = java.util.UUID.randomUUID().toString()
+                        val h = if (sshMode) io.github.yingfing.dshgo.data.StoredHost(
+                            id = id, name = name, baseUrl = "", kind = "ssh",
+                            sshHost = sshHost.trim(), sshPort = sshPort.trim().toIntOrNull() ?: 22,
+                            sshUser = sshUser.trim(), sshPassword = sshPassword,
+                            launchCommand = launchCommand.trim().ifBlank {
+                                io.github.yingfing.dshgo.data.RemoteBootstrap.DEFAULT_LAUNCH_COMMAND
+                            },
+                        ) else io.github.yingfing.dshgo.data.StoredHost(
+                            id = id, name = name, baseUrl = url.trim(), kind = "direct",
+                            launchToken = token, pastedCookie = cookie,
+                        )
+                        onTest(h)
+                    },
+                    enabled = !busy && name.isNotBlank() &&
+                        (if (sshMode) sshHost.isNotBlank() else url.isNotBlank()),
+                ) { Text("测试") }
+                Spacer(Modifier.width(12.dp))
                 OutlinedButton(onClick = onCancel, enabled = !busy) { Text("取消") }
             }
         }
@@ -263,10 +289,62 @@ class HostsViewModel : ViewModel() {
 
     fun addAndConnect(h: io.github.yingfing.dshgo.data.StoredHost) {
         val stored = if (!h.isSsh) h.copy(baseUrl = normalizeBaseUrl(h.baseUrl)) else h
-        hosts.value = hosts.value + stored
-        store.save(hosts.value)
-        connect(stored)
+        busy.value = true
+        status.value = "连接中…"
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            EnginePool.engine.value?.close()
+            val engine = try {
+                openEngine(stored)
+            } catch (e: Exception) {
+                status.value = "连接失败：${e.message ?: e.javaClass.simpleName}"
+                EnginePool.engine.value = null
+                busy.value = false
+                return@launch   // 连不上就不保存
+            }
+            EnginePool.engine.value = engine
+            saveDedupe(stored)   // 连上了 → 常驻保存（同地址去重更新）
+            adding.value = false
+            status.value = "已连接"
+            busy.value = false
+        }
     }
+
+    /** 只测连通性，不落库：连接成功立即断开并报成功。 */
+    fun testHost(h: io.github.yingfing.dshgo.data.StoredHost) {
+        val candidate = if (!h.isSsh) h.copy(baseUrl = normalizeBaseUrl(h.baseUrl)) else h
+        busy.value = true
+        status.value = "测试中…"
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val engine = openEngine(candidate)
+                engine.close()
+                status.value = "✅ 测试通过：${candidate.name} 可连接"
+            } catch (e: Exception) {
+                EnginePool.engine.value = null
+                status.value = "❌ 测试失败：${e.message ?: e.javaClass.simpleName}"
+            }
+            busy.value = false
+        }
+    }
+
+    /** 保存并去重：同一地址（直连同 baseUrl / SSH 同主机+端口+用户）只保留一条，字段以新值为准。 */
+    private fun saveDedupe(stored: StoredHost) {
+        val exists = hosts.value.any { sameTarget(it, stored) }
+        hosts.value = if (exists) {
+            hosts.value.map { if (sameTarget(it, stored)) it.copy(
+                name = stored.name, baseUrl = stored.baseUrl, launchToken = stored.launchToken,
+                pastedCookie = stored.pastedCookie, sshHost = stored.sshHost, sshPort = stored.sshPort,
+                sshUser = stored.sshUser, sshPassword = stored.sshPassword,
+                launchCommand = stored.launchCommand,
+                sshFingerprint = stored.sshFingerprint.ifBlank { it.sshFingerprint },
+            ) else it }
+        } else hosts.value + stored
+        store.save(hosts.value)
+    }
+
+    private fun sameTarget(a: StoredHost, b: StoredHost): Boolean =
+        if (a.isSsh) b.isSsh && a.sshHost == b.sshHost && a.sshPort == b.sshPort && a.sshUser == b.sshUser
+        else !b.isSsh && a.baseUrl == b.baseUrl
 
     /** 局域网友好：`192.168.1.10:3080` 这类裸地址自动补 `http://`。 */
     private fun normalizeBaseUrl(raw: String): String {
