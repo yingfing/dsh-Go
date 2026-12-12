@@ -315,21 +315,67 @@ class HostsViewModel : ViewModel() {
         }
     }
 
-    /** 只测连通性，不落库：连接成功立即断开并报成功。 */
+    /** 轻量 HTTP 探活：任何 HTTP 响应（含 303/4xx）即视为端口活着，不做登录。 */
+    private fun httpProbe(url: String, hostHeader: String? = null): Boolean = runCatching {
+        val client = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(false)
+            .build()
+        val b = okhttp3.Request.Builder().url(url)
+        hostHeader?.let { b.header("Host", it) }
+        client.newCall(b.build()).execute().use { true }
+    }.getOrDefault(false)
+
+    /** 只测连通性，不落库、不建登录态/ mux（比连接快）：SSH 走 认证→拉起→HTTP 探活。 */
     fun testHost(h: io.github.yingfing.dshgo.data.StoredHost) {
         val candidate = if (!h.isSsh) h.copy(baseUrl = normalizeBaseUrl(h.baseUrl)) else h
         busy.value = true
         status.value = "测试中…"
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var ssh: io.github.yingfing.dshgo.data.SshTransport? = null
             try {
-                val engine = openEngine(candidate)
-                engine.close()
+                if (candidate.isSsh) {
+                    status.value = "SSH 认证中…"
+                    ssh = io.github.yingfing.dshgo.data.SshTransport(
+                        sshHost = candidate.sshHost, sshPort = candidate.sshPort, user = candidate.sshUser,
+                        password = candidate.sshPassword, privateKeyPem = candidate.sshPrivateKeyPem,
+                        pinnedFingerprint = candidate.sshFingerprint.ifBlank { null },
+                    )
+                    if (candidate.sshFingerprint.isBlank()) {
+                        val pinned = candidate.copy(sshFingerprint = ssh.fingerprint)
+                        hosts.value = hosts.value.map { if (it.id == pinned.id) pinned else it }
+                        store.save(hosts.value)
+                    }
+                    status.value = "探测/拉起 dsh web…"
+                    val endpoint = io.github.yingfing.dshgo.data.RemoteBootstrap.ensureRunning(
+                        ssh, candidate.launchCommand, candidate.startTimeoutSeconds,
+                        onLine = { line ->
+                            if (line.startsWith("DSHAPP log ")) {
+                                status.value = "远端：${line.removePrefix("DSHAPP log ").takeLast(120)}"
+                            } else if (line.startsWith("DSHAPP ")) {
+                                status.value = line.take(120)
+                            }
+                        },
+                    )
+                    val localPort = ssh.localForward(endpoint.port)
+                    status.value = "HTTP 探活 127.0.0.1:$localPort…"
+                    if (!httpProbe(
+                            "http://127.0.0.1:$localPort/?token=${endpoint.token}",
+                            hostHeader = "127.0.0.1:${endpoint.port}",
+                        )
+                    ) throw io.github.yingfing.dshgo.data.SshException("隧道 HTTP 无响应")
+                } else {
+                    if (!httpProbe("${candidate.baseUrl}/?token=${candidate.launchToken}"))
+                        throw io.github.yingfing.dshgo.data.SshException("HTTP 无响应")
+                }
                 status.value = "✅ 测试通过：${candidate.name} 可连接"
             } catch (e: Exception) {
-                EnginePool.engine.value = null
                 status.value = "❌ 测试失败：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                runCatching { ssh?.close() }
+                busy.value = false
             }
-            busy.value = false
         }
     }
 
@@ -407,6 +453,7 @@ class HostsViewModel : ViewModel() {
             val mux = DshMux(conn)
             val api = DshApi(conn, mux, io.github.yingfing.dshgo.AppGraph.appScope)
             mux.connect()
+            if (!mux.awaitReady(10)) throw io.github.yingfing.dshgo.data.SshException("WebSocket 握手超时（引擎 10 秒内未响应）")
             return EnginePool.Engine(h, conn, mux, api, ssh)
         } catch (e: Exception) {
             ssh?.close()

@@ -65,6 +65,15 @@ class DshMux(private val connection: DshConnection) {
         })
     }
 
+    /** 阻塞等待 $events ready（握手成功）。超时返回 false——调用方据此快速报错而非干挂。 */
+    fun awaitReady(timeoutSeconds: Long = 10): Boolean {
+        val start = System.currentTimeMillis()
+        while (!isReady() && System.currentTimeMillis() - start < timeoutSeconds * 1000) {
+            Thread.sleep(100)
+        }
+        return isReady()
+    }
+
     private fun send(f: JSONObject): Boolean = socket?.send(f.toString()) ?: false
 
     private fun onFrame(frame: JSONObject) {
